@@ -149,8 +149,6 @@ func EnsureUsersCollectionSchema() error {
 	if _, err := listItems.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		// Bir liste içindeki sıralama
 		{Keys: bson.D{{Key: "listId", Value: 1}, {Key: "position", Value: 1}}},
-		// Aynı film aynı listeye ikinci kez eklenmesin
-		{Keys: bson.D{{Key: "listId", Value: 1}, {Key: "tmdbId", Value: 1}}},
 	}); err != nil {
 		return err
 	}
@@ -177,10 +175,19 @@ func EnsureUsersCollectionSchema() error {
 		return err
 	}
 
+	// Eski non-unique indeks yerinde kalabilir. Veri temizliği yapma.
+	if _, err := listItems.Indexes().CreateOne(ctx, listItemUniqueIndex()); err != nil {
+		log.Printf("UYARI: list_items (listId, tmdbId) benzersizlik indeksi kurulamadı. Mevcut tekrarları ve indeksleri kontrol edin: %v", err)
+	}
+
 	return nil
 }
 
 // Koleksiyonlara erişmek için yardımcı fonksiyon
 func GetCollection(client *mongo.Client, collectionName string) *mongo.Collection {
 	return client.Database("movderDB").Collection(collectionName)
+}
+
+func listItemUniqueIndex() mongo.IndexModel {
+	return mongo.IndexModel{Keys: bson.D{{Key: "listId", Value: 1}, {Key: "tmdbId", Value: 1}}, Options: options.Index().SetName("unique_list_movie").SetUnique(true)}
 }

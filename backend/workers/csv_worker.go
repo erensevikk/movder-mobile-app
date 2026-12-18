@@ -13,6 +13,8 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 type CSVImportMessage struct {
@@ -62,12 +64,15 @@ func processCSVMessage(msg amqp.Delivery) bool {
 
 	coll := config.GetCollection(config.DB, "import_jobs")
 	// Job durumunu processing yap
-	_, err = coll.UpdateOne(ctx, bson.M{"_id": objID}, bson.M{"$set": bson.M{"status": "processing", "updatedAt": time.Now()}})
+	result, err := coll.UpdateOne(ctx, bson.M{"_id": objID, "status": bson.M{"$in": bson.A{"pending", "processing"}}}, bson.M{"$set": bson.M{"status": "processing", "updatedAt": time.Now()}})
 	if err != nil {
 		log.Printf("⚠️ CSV Worker: State güncellenemedi: %v", err)
 		return false
 	}
 
+	if result.MatchedCount == 0 {
+		return true
+	} // Tamamlanmış veya başarısız işleri yeniden başlatma.
 	var job models.ImportJob
 	if err := coll.FindOne(ctx, bson.M{"_id": objID}).Decode(&job); err != nil {
 		log.Printf("⚠️ CSV Worker: Job bulunamadı: %v", err)
@@ -142,7 +147,7 @@ func processCSVMessage(msg amqp.Delivery) bool {
 				failedItems++
 			} else {
 				// DB'ye yaz
-				_, _ = config.GetCollection(config.DB, "list_items").InsertOne(ctx, models.ListItem{
+				filter, update := listItemUpsert(models.ListItem{
 					ListID:    listID,
 					Position:  item.Position,
 					TmdbID:    item.TmdbID,
@@ -150,7 +155,13 @@ func processCSVMessage(msg amqp.Delivery) bool {
 					PosterURL: item.PosterURL,
 					AddedAt:   time.Now(),
 				})
-				processedItems++
+				_, err := config.GetCollection(config.DB, "list_items").UpdateOne(ctx, filter, update, options.Update().SetUpsert(true))
+				if err != nil && !mongo.IsDuplicateKeyError(err) {
+					log.Printf("CSV liste öğesi yazılamadı: %v", err)
+					failedItems++
+				} else {
+					processedItems++
+				}
 			}
 
 			// Her 10 item'da bir progress update
@@ -195,4 +206,8 @@ func processCSVMessage(msg amqp.Delivery) bool {
 
 	log.Printf("✅ CSV Worker İşlemi Tamamlandı: %s, Processed: %d, Failed: %d", data.JobID, processedItems, failedItems)
 	return true
+}
+
+func listItemUpsert(item models.ListItem) (bson.M, bson.M) {
+	return bson.M{"listId": item.ListID, "tmdbId": item.TmdbID}, bson.M{"$setOnInsert": item}
 }

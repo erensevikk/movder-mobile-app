@@ -181,7 +181,15 @@ func HandleWebSocket() gin.HandlerFunc {
 		defer conn.Close()
 
 		// 4. Odaya katıl
-		joinRoom(roomID, userId, conn)
+		if !joinRoom(roomID, userId, conn) {
+			return
+		}
+		stop, err := conn.startHeartbeat(wsReadTimeout)
+		if err != nil {
+			leaveRoom(roomID, userId, conn)
+			return
+		}
+		defer stop()
 		defer leaveRoom(roomID, userId, conn)
 
 		// Katılım mesajı gönder
@@ -200,9 +208,6 @@ func HandleWebSocket() gin.HandlerFunc {
 			if err != nil {
 				break // Bağlantı koptu veya timeout oluştu
 			}
-			// Her başarılı okuma sonrası read deadline'ı yenile
-			_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
-
 			// Gelen mesaj yapısını parse et
 			var incoming struct {
 				Type    string `json:"type"`
@@ -228,11 +233,7 @@ func HandleWebSocket() gin.HandlerFunc {
 			}
 
 			// Mesaj boyutu kontrolü (max 1000 karakter)
-			content := incoming.Content
-			if len(content) > 1000 {
-				content = content[:1000]
-			}
-			content = strings.TrimSpace(content)
+			content := chatContent(incoming.Content)
 			if content == "" {
 				continue
 			}
@@ -836,4 +837,38 @@ func (c *chatConn) write(kind int, payload []byte) error {
 		return err
 	}
 	return c.WriteMessage(kind, payload)
+}
+
+func chatContent(raw string) string {
+	chars := []rune(raw)
+	if len(chars) > 1000 {
+		chars = chars[:1000]
+	}
+	return strings.TrimSpace(string(chars))
+}
+
+func (c *chatConn) startHeartbeat(wait time.Duration) (func(), error) {
+	c.SetReadLimit(wsMaxMessageSize)
+	refresh := func(string) error { return c.SetReadDeadline(time.Now().Add(wait)) }
+	if err := refresh(""); err != nil {
+		return nil, err
+	}
+	c.SetPongHandler(refresh)
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(wait / 3)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if c.write(websocket.PingMessage, nil) != nil {
+					c.Close()
+					return
+				}
+			}
+		}
+	}()
+	return func() { close(done) }, nil
 }

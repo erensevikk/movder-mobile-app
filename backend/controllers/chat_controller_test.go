@@ -4,6 +4,7 @@ import (
 	"github.com/gorilla/websocket"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -85,5 +86,46 @@ func TestDeliveryRequiresStorage(t *testing.T) {
 		if err := p.ReadJSON(&got); err != nil || got.Content != "saved" || got.Status != "delivered" {
 			t.Fatal(err, got)
 		}
+	}
+}
+
+func TestChatLimits(t *testing.T) {
+	want := strings.Repeat("ş", 999) + "🎥"
+	if got := chatContent(want + "a"); got != want {
+		t.Fatal("UTF-8 sınırı bozuldu")
+	}
+	for i := 0; i <= wsMaxConnsPerUserPerRoom; i++ {
+		conn := new(chatConn)
+		if joinRoom(t.Name(), "u", conn) != (i < wsMaxConnsPerUserPerRoom) {
+			t.Fatal(i)
+		}
+		defer leaveRoom(t.Name(), "u", conn)
+	}
+	conn, peer := chatPair(t)
+	stop, err := conn.startHeartbeat(3 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	go peer.WriteMessage(websocket.TextMessage, make([]byte, wsMaxMessageSize+1))
+	if _, _, err := conn.ReadMessage(); err != websocket.ErrReadLimit {
+		t.Fatal(err)
+	}
+}
+
+func TestIdleChatPong(t *testing.T) {
+	conn, peer := chatPair(t)
+	const wait = 600 * time.Millisecond
+	stop, err := conn.startHeartbeat(wait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	go peer.ReadMessage()
+	timer := time.AfterFunc(wait*2, func() { peer.WriteMessage(websocket.TextMessage, []byte("ok")) })
+	defer timer.Stop()
+	time.AfterFunc(4*wait, func() { peer.Close() })
+	if _, data, err := conn.ReadMessage(); err != nil || string(data) != "ok" {
+		t.Fatal(err)
 	}
 }

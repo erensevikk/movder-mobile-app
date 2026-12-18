@@ -249,7 +249,7 @@ func HandleWebSocket() gin.HandlerFunc {
 			}
 			checkCancel()
 
-			// Mesaj sunucuya ulaştıysa 'delivered' olarak kaydedilir.
+			// Mesaj kalıcı olarak yazıldıysa 'delivered' olarak kaydedilir.
 			// 'read' statüsü yalnızca read_receipt ile verilir.
 			msgStatus := "delivered"
 			chatMu.RLock()
@@ -284,8 +284,7 @@ func HandleWebSocket() gin.HandlerFunc {
 				Status:     msgStatus,
 			}
 
-			broadcastToRoom(roomID, chatMsg)
-			saveChatMessage(chatMsg) // Asenkron MongoDB'ye kaydet
+			deliverChatMessage(conn, chatMsg, saveChatMessage)
 		}
 
 		// Ayrılma mesajı
@@ -398,38 +397,23 @@ func broadcastToRoom(roomID string, msg ChatMessage) {
 	}
 }
 
-// saveChatMessage — Mesajı MongoDB'ye worker pool üzerinden kaydeder
-// Backpressure: buffer dolunca task reddedilir, memory pressure önelnir
-func saveChatMessage(msg ChatMessage) {
-	if config.MessagePersistencePool == nil {
-		// Fallback: pool yoksa doğrudan kaydet (init henüz tamamlanmamış olabilir)
-		saveChatMessageDirect(msg)
+func deliverChatMessage(sender *chatConn, msg ChatMessage, save func(ChatMessage) error) {
+	if err := save(msg); err != nil {
+		log.Printf("Mesaj kaydedilemedi room=%s: %v", msg.RoomID, err)
+		payload, _ := json.Marshal(ChatMessage{Type: "error", RoomID: msg.RoomID, Content: "Mesaj kaydedilemedi", Timestamp: time.Now().Unix()})
+		if sender.write(websocket.TextMessage, payload) != nil {
+			sender.Close()
+		}
 		return
 	}
-
-	success := config.MessagePersistencePool.Submit(
-		func(payload interface{}) {
-			m := payload.(ChatMessage)
-			saveChatMessageDirect(m)
-		},
-		msg,
-	)
-	if !success {
-		// Backpressure: mesaj kaydedilemedi, logla
-		log.Printf("⚠️  Mesaj kaydedilemedi (pool dolu): %s", msg.RoomID)
-	}
+	broadcastToRoom(msg.RoomID, msg)
 }
 
-// saveChatMessageDirect — Mesajı MongoDB'ye asenkron kaydeder (direct implementation)
-func saveChatMessageDirect(msg ChatMessage) {
+func saveChatMessage(msg ChatMessage) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	collection := config.GetCollection(config.DB, "messages")
-	_, err := collection.InsertOne(ctx, msg)
-	if err != nil {
-		log.Println("Mesaj kaydedilemedi:", err)
-	}
+	_, err := config.GetCollection(config.DB, "messages").InsertOne(ctx, msg)
+	return err
 }
 
 // markMessagesAsRead — Bir odadaki tüm okunmamış mesajları 'read' statüsüne çeker

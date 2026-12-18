@@ -59,3 +59,31 @@ func TestConcurrentChatBroadcasts(t *testing.T) {
 		t.Fatal(counts)
 	}
 }
+
+func TestDeliveryRequiresStorage(t *testing.T) {
+	sender, peer := chatPair(t)
+	receiver, other := chatPair(t)
+	joinRoom(t.Name(), "a", sender)
+	joinRoom(t.Name(), "b", receiver)
+	defer leaveRoom(t.Name(), "a", sender)
+	defer leaveRoom(t.Name(), "b", receiver)
+	peer.SetReadDeadline(time.Now().Add(3 * time.Second))
+	other.SetReadDeadline(time.Now().Add(3 * time.Second))
+	msg := ChatMessage{Type: "message", Status: "delivered", RoomID: t.Name(), Content: "failed"}
+	deliverChatMessage(sender, msg, func(ChatMessage) error { return http.ErrServerClosed })
+	var got ChatMessage
+	if err := peer.ReadJSON(&got); err != nil || got.Type != "error" || got.Status != "" {
+		t.Fatal(err, got)
+	}
+	msg.Content = "saved"
+	saved := false
+	deliverChatMessage(sender, msg, func(m ChatMessage) error { saved = m.Content == "saved"; return nil })
+	if !saved {
+		t.Fatal("kayıt atlandı")
+	}
+	for _, p := range []*websocket.Conn{peer, other} {
+		if err := p.ReadJSON(&got); err != nil || got.Content != "saved" || got.Status != "delivered" {
+			t.Fatal(err, got)
+		}
+	}
+}

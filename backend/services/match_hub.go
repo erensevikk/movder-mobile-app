@@ -34,8 +34,8 @@ type MatchConn struct {
 // MatchHub tüm aktif eşleşme WS bağlantılarını yönetir.
 type MatchHub struct {
 	mu    sync.RWMutex
-	conns map[string]*MatchConn   // userID → bağlantı
-	rooms map[string][2]string    // roomID → [user1ID, user2ID]
+	conns map[string]*MatchConn // userID → bağlantı
+	rooms map[string][2]string  // roomID → [user1ID, user2ID]
 }
 
 var matchHub *MatchHub
@@ -78,11 +78,11 @@ func (h *MatchHub) Register(mc *MatchConn) {
 }
 
 // Unregister kullanıcıyı hub'dan çıkarır ve bağlantısını kapatır.
-func (h *MatchHub) Unregister(userID string) {
+func (h *MatchHub) Unregister(userID string, owner *MatchConn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if mc, ok := h.conns[userID]; ok {
+	if mc, ok := h.conns[userID]; ok && mc == owner {
 		select {
 		case <-mc.done:
 		default:

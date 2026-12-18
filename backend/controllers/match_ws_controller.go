@@ -104,7 +104,7 @@ func verifyMatchToken(tokenString string) (string, error) {
 
 func matchReadPump(mc *services.MatchConn, hub *services.MatchHub) {
 	defer func() {
-		hub.Unregister(mc.UserID)
+		hub.Unregister(mc.UserID, mc)
 	}()
 
 	mc.Conn.SetReadLimit(services.MatchMaxMsgSize)

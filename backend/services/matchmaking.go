@@ -646,7 +646,7 @@ func getOrCreateChatRoom(ctx context.Context, userId, targetUserId, fallbackRoom
 	// Bildirimler oluştur
 	var user1, user2 struct {
 		Username  string `bson:"username"`
-		AvatarURL string `bson:"avatarUrl"`
+		AvatarURL string `bson:"avatar_url"`
 	}
 
 	_ = userCol.FindOne(ctx, bson.M{"_id": objId1}).Decode(&user1)

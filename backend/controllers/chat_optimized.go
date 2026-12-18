@@ -327,12 +327,16 @@ func chatRoomPipeline(userId string, hidden map[string]string) []bson.M {
 			},
 		},
 		{
-			"$lookup": bson.M{
-				"from":         "users",
-				"localField":   "otherUserId",
-				"foreignField": "_id",
-				"as":           "otherUserData",
-			},
+			"$addFields": bson.M{"otherUserObjectId": bson.M{"$convert": bson.M{
+				"input": "$otherUserId", "to": "objectId", "onError": nil, "onNull": nil,
+			}}},
+		},
+		{"$lookup": bson.M{
+			"from":         "users",
+			"localField":   "otherUserObjectId",
+			"foreignField": "_id",
+			"as":           "otherUserData",
+		},
 		},
 		{
 			"$unwind": bson.M{
@@ -345,7 +349,7 @@ func chatRoomPipeline(userId string, hidden map[string]string) []bson.M {
 				"roomId":        1,
 				"otherUserId":   1,
 				"username":      "$otherUserData.username",
-				"avatarUrl":     "$otherUserData.avatarUrl",
+				"avatarUrl":     "$otherUserData.avatar_url",
 				"movieName":     1,
 				"posterUrl":     1,
 				"status":        1,

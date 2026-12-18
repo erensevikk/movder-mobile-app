@@ -22,3 +22,16 @@ func TestHiddenChatRooms(t *testing.T) {
 		}
 	}
 }
+
+func TestRoomUserLookup(t *testing.T) {
+	stages := chatRoomPipeline("u", nil)
+	convert := stages[5]["$addFields"].(bson.M)["otherUserObjectId"].(bson.M)["$convert"].(bson.M)
+	lookup := stages[6]["$lookup"].(bson.M)
+	project := stages[8]["$project"].(bson.M)
+	if _, ok := convert["onError"]; !ok || convert["input"] != "$otherUserId" || convert["to"] != "objectId" || lookup["localField"] != "otherUserObjectId" || lookup["foreignField"] != "_id" {
+		t.Fatal(convert, lookup)
+	}
+	if project["otherUserId"] != 1 || project["username"] != "$otherUserData.username" || project["avatarUrl"] != "$otherUserData.avatar_url" {
+		t.Fatal(project)
+	}
+}

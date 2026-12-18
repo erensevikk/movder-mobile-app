@@ -44,7 +44,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
       body: switch (vm.status) {
         ViewStatus.loading => const LoadingView(),
         ViewStatus.error => ErrorView(
-            message: vm.errorMessage ?? 'Bildirim ayarlari yuklenemedi.',
+            message: vm.errorMessage ?? 'Bildirim ayarları yüklenemedi.',
             onRetry: vm.initialize,
           ),
         _ => ListView(
@@ -55,6 +55,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                 title: 'Bildirimlere İzin Ver',
                 subtitle: 'Tüm anlık bildirimleri açar veya kapatır.',
                 value: vm.settings.pushEnabled,
+                disabled: vm.isLoading,
                 onChanged: (value) => _update(
                   vm,
                   vm.settings.copyWith(pushEnabled: value),
@@ -67,7 +68,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                 title: 'Yeni Eslesmeler',
                 subtitle: 'Biriyle eslestiginde bildirim al.',
                 value: vm.settings.matchAlerts,
-                disabled: !vm.settings.pushEnabled,
+                disabled: vm.isLoading || !vm.settings.pushEnabled,
                 onChanged: (value) => _update(
                   vm,
                   vm.settings.copyWith(matchAlerts: value),
@@ -77,7 +78,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                 title: 'Yeni Mesajlar',
                 subtitle: 'Eslesmelerinizden gelen mesajlar.',
                 value: vm.settings.messageAlerts,
-                disabled: !vm.settings.pushEnabled,
+                disabled: vm.isLoading || !vm.settings.pushEnabled,
                 onChanged: (value) => _update(
                   vm,
                   vm.settings.copyWith(messageAlerts: value),
@@ -87,7 +88,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                 title: 'Arkadaslik Istekleri',
                 subtitle: 'Biri sizi eklemek istediginde bildirim al.',
                 value: vm.settings.friendAlerts,
-                disabled: !vm.settings.pushEnabled,
+                disabled: vm.isLoading || !vm.settings.pushEnabled,
                 onChanged: (value) => _update(
                   vm,
                   vm.settings.copyWith(friendAlerts: value),
@@ -99,6 +100,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                 title: 'Uygulama Ici Sesler',
                 subtitle: 'Uygulama kullanilirken calinan efekt sesleri.',
                 value: vm.settings.inAppSounds,
+                disabled: vm.isLoading,
                 onChanged: (value) => _update(
                   vm,
                   vm.settings.copyWith(inAppSounds: value),
@@ -108,6 +110,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                 title: 'Titresim',
                 subtitle: 'Mesaj ve eslesme bildiriminde titresim.',
                 value: vm.settings.vibration,
+                disabled: vm.isLoading,
                 onChanged: (value) => _update(
                   vm,
                   vm.settings.copyWith(vibration: value),

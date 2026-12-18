@@ -3,8 +3,12 @@ import '../../../../core/base/base_state.dart';
 import '../../../../core/base/base_view_model.dart';
 import '../../../../core/base/view_effect.dart';
 import '../../data/models/notification_settings_model.dart';
+import '../../data/repositories/settings_repository.dart';
 
 class NotificationSettingsViewModel extends BaseViewModel {
+  NotificationSettingsViewModel({SettingsRepository? repository})
+      : _repository = repository ?? AppScope.instance.settingsRepository;
+  final SettingsRepository _repository;
   ViewStatus status = ViewStatus.initial;
   NotificationSettingsModel settings = const NotificationSettingsModel(
     pushEnabled: true,
@@ -17,11 +21,11 @@ class NotificationSettingsViewModel extends BaseViewModel {
 
   @override
   Future<void> initialize() async {
+    setError(null);
     status = ViewStatus.loading;
     notifyListeners();
 
-    final result =
-        await AppScope.instance.settingsRepository.getNotificationSettings();
+    final result = await _repository.getNotificationSettings();
     if (result.isFailure) {
       status = ViewStatus.error;
       setError(result.failure!.message);
@@ -34,15 +38,18 @@ class NotificationSettingsViewModel extends BaseViewModel {
   }
 
   Future<void> update(NotificationSettingsModel next) async {
+    if (isLoading || status != ViewStatus.content) return;
+    final previous = settings;
     settings = next;
     notifyListeners();
 
     final result = await guard(
-      () =>
-          AppScope.instance.settingsRepository.updateNotificationSettings(next),
+      () => _repository.updateNotificationSettings(next),
     );
 
     if (result.isFailure) {
+      settings = previous;
+      notifyListeners();
       emitEffect(ShowSnackbarEffect(message: result.failure!.message));
       return;
     }

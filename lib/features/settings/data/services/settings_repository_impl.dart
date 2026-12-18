@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../core/base/app_failure.dart';
@@ -71,12 +69,9 @@ class SettingsRepositoryImpl implements SettingsRepository {
   Future<Result<NotificationSettingsModel>> getNotificationSettings() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final response = await ApiService.get('/api/account/notifications');
-      final data = response.statusCode == 200
-          ? jsonDecode(response.body) as Map<String, dynamic>
-          : <String, dynamic>{};
-      final backend = data['notificationSettings'] as Map<String, dynamic>? ??
-          <String, dynamic>{};
+      final response = await _apiClient.getJson('/api/account/notifications');
+      if (response.isFailure) return Result.failure(response.failure!);
+      final backend = response.data!['notificationSettings'] as Map<String, dynamic>;
 
       return Result.success(
         NotificationSettingsModel(
@@ -91,7 +86,7 @@ class SettingsRepositoryImpl implements SettingsRepository {
     } catch (error) {
       return Result.failure(
         AppFailure(
-          message: 'Bildirim ayarlari yuklenemedi.',
+          message: 'Bildirim ayarları yüklenemedi.',
           detail: error,
         ),
       );
@@ -126,21 +121,22 @@ class SettingsRepositoryImpl implements SettingsRepository {
   ) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('inAppSounds', model.inAppSounds);
-      await prefs.setBool('vibration', model.vibration);
-
-      await ApiService.put('/api/account/notifications', <String, dynamic>{
+      final response = await _apiClient.putJson('/api/account/notifications',
+          body: <String, dynamic>{
         'pushEnabled': model.pushEnabled,
         'matchAlerts': model.matchAlerts,
         'messageAlerts': model.messageAlerts,
         'friendAlerts': model.friendAlerts,
       });
+      if (response.isFailure) return Result.failure(response.failure!);
+      await prefs.setBool('inAppSounds', model.inAppSounds);
+      await prefs.setBool('vibration', model.vibration);
 
       return Result.success(model);
     } catch (error) {
       return Result.failure(
         AppFailure(
-          message: 'Bildirim ayarlari guncellenemedi.',
+          message: 'Bildirim ayarları güncellenemedi.',
           detail: error,
         ),
       );

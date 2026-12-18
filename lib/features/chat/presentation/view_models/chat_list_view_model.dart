@@ -7,10 +7,14 @@ import '../../data/services/chat_repository_impl.dart';
 import '../views/chat_detail_screen.dart';
 
 class ChatListViewModel extends BaseViewModel {
-  ChatListViewModel({ChatRepositoryImpl? repository})
-      : _repository = repository ?? const ChatRepositoryImpl();
+  ChatListViewModel({ChatRepository? repository, bool Function()? loggedIn})
+      : _loggedIn =
+            loggedIn ?? (() => AppScope.instance.authStorage.isLoggedIn),
+        _repository = repository ?? const ChatRepositoryImpl();
 
-  final ChatRepositoryImpl _repository;
+  final ChatRepository _repository;
+  final bool Function() _loggedIn;
+  final _hiding = <String>{};
 
   // State
   List<ChatRoomModel> _rooms = [];
@@ -22,18 +26,20 @@ class ChatListViewModel extends BaseViewModel {
   final TextEditingController searchController = TextEditingController();
 
   // Getters
-  bool get isLoggedIn => AppScope.instance.authStorage.isLoggedIn;
-  List<ChatRoomModel> get rooms => _rooms;
+  bool get isLoggedIn => _loggedIn();
+  List<ChatRoomModel> get rooms => _hiding.isEmpty
+      ? _rooms
+      : _rooms.where((room) => !_hiding.contains(room.roomId)).toList();
   String? get error => _error;
   bool get hasError => _error != null;
-  bool get isEmpty => _rooms.isEmpty && !isLoading;
+  bool get isEmpty => rooms.isEmpty && !isLoading;
 
   bool get isSearching => _isSearching;
   String get searchQuery => _searchQuery;
 
   int get totalUnreadCount {
     int total = 0;
-    for (var room in _rooms) {
+    for (var room in rooms) {
       total += room.unreadCount;
     }
     return total;
@@ -41,10 +47,10 @@ class ChatListViewModel extends BaseViewModel {
 
   List<ChatRoomModel> get displayedRooms {
     if (!_isSearching || _searchQuery.trim().isEmpty) {
-      return _rooms;
+      return rooms;
     }
     final queryLower = _searchQuery.trim().toLowerCase();
-    return _rooms.where((room) {
+    return rooms.where((room) {
       return room.username.toLowerCase().contains(queryLower);
     }).toList();
   }
@@ -80,7 +86,7 @@ class ChatListViewModel extends BaseViewModel {
     final result = await _repository.getChatRooms();
 
     if (result.isSuccess) {
-      _rooms = result.data ?? [];
+      _rooms = List.of(result.data ?? []);
     } else {
       _error =
           result.failure?.message ?? 'Sohbet odaları yüklenirken hata oluştu';
@@ -89,13 +95,16 @@ class ChatListViewModel extends BaseViewModel {
   }
 
   Future<void> hideChat(String roomId) async {
-    // Hide locally immediately
-    _rooms.removeWhere((room) => room.roomId == roomId);
+    if (!_rooms.any((room) => room.roomId == roomId) || !_hiding.add(roomId)) {
+      return;
+    }
     notifyListeners();
-
-    // Call API
     final result = await _repository.hideChat(roomId);
-
+    _hiding.remove(roomId);
+    if (result.isSuccess) {
+      _rooms.removeWhere((room) => room.roomId == roomId);
+    }
+    notifyListeners();
     if (result.isFailure) {
       emitEffect(ShowSnackbarEffect(
         message: result.failure?.message ?? 'Sohbet sunucuda silinemedi',

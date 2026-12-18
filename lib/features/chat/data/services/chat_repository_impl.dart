@@ -251,7 +251,9 @@ class ChatRepositoryImpl implements ChatRepository {
   @override
   Future<Result<void>> hideChat(String roomId) async {
     try {
-      await ApiService.hideChatRoom(roomId);
+      if (!await ApiService.hideChatRoom(roomId)) {
+        return const Result.failure(AppFailure(message: 'Sohbet gizlenemedi.'));
+      }
       return const Result.success(null);
     } catch (e) {
       return Result.failure(AppFailure(message: 'Sohbet gizlenemedi: $e'));

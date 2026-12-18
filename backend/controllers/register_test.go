@@ -25,3 +25,10 @@ func TestRegisterRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistrationEnablesAlerts(t *testing.T) {
+	s := registerRequest{}.user().NotificationSettings
+	if !s.PushEnabled || !s.MatchAlerts || !s.MessageAlerts || !s.FriendAlerts {
+		t.Fatal(s)
+	}
+}

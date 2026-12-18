@@ -191,19 +191,21 @@ func processCSVMessage(msg amqp.Delivery) bool {
 
 	// User document flag update
 	userIDObj, _ := primitive.ObjectIDFromHex(data.UserID)
-	config.GetCollection(config.DB, "users").UpdateOne(ctx, bson.M{"_id": userIDObj}, bson.M{"$set": bson.M{"letterboxd_imported": true}})
+	recipient := models.NewNotificationRecipient()
+	err = config.GetCollection(config.DB, "users").FindOneAndUpdate(ctx, bson.M{"_id": userIDObj}, bson.M{"$set": bson.M{"letterboxd_imported": true}}, options.FindOneAndUpdate().SetProjection(bson.M{"notification_settings": 1})).Decode(&recipient)
+	if err != nil {
+		log.Printf("CSV bildirim tercihi okunamadı: %v", err)
+	} else if recipient.Settings.PushEnabled {
+		config.GetCollection(config.DB, "notifications").InsertOne(ctx, bson.M{
+			"userId":    data.UserID,
+			"type":      "system",
+			"title":     "İçe Aktarım Tamamlandı",
+			"message":   "Letterboxd dizilerini aktarma işlemi başarıyla sona erdi.",
+			"isRead":    false,
+			"createdAt": time.Now(),
+		})
 
-	// Bildirim gönder (RabbitMQ gereksiz şu an lokalde atıyoruz, bildirim manager da çağırılabilir)
-	// Burada bir notification tablosu kaydı atalım
-	config.GetCollection(config.DB, "notifications").InsertOne(ctx, bson.M{
-		"userId":    data.UserID,
-		"type":      "system",
-		"title":     "İçe Aktarım Tamamlandı",
-		"message":   "Letterboxd dizilerini aktarma işlemi başarıyla sona erdi.",
-		"isRead":    false,
-		"createdAt": time.Now(),
-	})
-
+	}
 	log.Printf("✅ CSV Worker İşlemi Tamamlandı: %s, Processed: %d, Failed: %d", data.JobID, processedItems, failedItems)
 	return true
 }

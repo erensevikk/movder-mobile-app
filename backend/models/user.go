@@ -60,3 +60,20 @@ type LoginInput struct {
 	Identifier string `json:"identifier" binding:"required"`
 	Password   string `json:"password" binding:"required"`
 }
+
+func DefaultNotificationSettings() NotificationSettings {
+	return NotificationSettings{PushEnabled: true, MatchAlerts: true, MessageAlerts: true, FriendAlerts: true}
+}
+
+// Eksik BSON alanları açık kalır, kayıtlı false değerleri korunur.
+type NotificationRecipient struct {
+	Username  string               `bson:"username"`
+	AvatarURL string               `bson:"avatar_url"`
+	Settings  NotificationSettings `bson:"notification_settings"`
+}
+
+func NewNotificationRecipient() NotificationRecipient {
+	return NotificationRecipient{Settings: DefaultNotificationSettings()}
+}
+
+func (s NotificationSettings) AllowsMatch() bool { return s.PushEnabled && s.MatchAlerts }

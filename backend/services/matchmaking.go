@@ -644,30 +644,32 @@ func getOrCreateChatRoom(ctx context.Context, userId, targetUserId, fallbackRoom
 	)
 
 	// Bildirimler oluştur
-	var user1, user2 struct {
-		Username  string `bson:"username"`
-		AvatarURL string `bson:"avatar_url"`
+	user1, user2 := models.NewNotificationRecipient(), models.NewNotificationRecipient()
+	err1 := userCol.FindOne(ctx, bson.M{"_id": objId1}).Decode(&user1)
+	err2 := userCol.FindOne(ctx, bson.M{"_id": objId2}).Decode(&user2)
+	if err1 != nil || err2 != nil {
+		log.Printf("Eşleşme bildirim tercihleri okunamadı: %v / %v", err1, err2)
 	}
-
-	_ = userCol.FindOne(ctx, bson.M{"_id": objId1}).Decode(&user1)
-	_ = userCol.FindOne(ctx, bson.M{"_id": objId2}).Decode(&user2)
-
 	notifCol := config.GetCollection(config.DB, "notifications")
 	messageStr1 := fmt.Sprintf("%s ile %s filmini izlerken eşleştiniz!", user2.Username, movieName)
 	messageStr2 := fmt.Sprintf("%s ile %s filmini izlerken eşleştiniz!", user1.Username, movieName)
 
-	notifCol.InsertMany(ctx, []interface{}{
-		bson.M{
-			"userId":    userId,
-			"type":      "match",
-			"senderId":  targetUserId,
-			"title":     "Yeni Eşleşme",
-			"message":   messageStr1,
-			"avatar":    user2.AvatarURL,
-			"isRead":    false,
-			"createdAt": time.Now(),
-		},
-		bson.M{
+	var notifications []interface{}
+	if err1 == nil && user1.Settings.AllowsMatch() {
+		notifications = append(notifications,
+			bson.M{
+				"userId":    userId,
+				"type":      "match",
+				"senderId":  targetUserId,
+				"title":     "Yeni Eşleşme",
+				"message":   messageStr1,
+				"avatar":    user2.AvatarURL,
+				"isRead":    false,
+				"createdAt": time.Now(),
+			})
+	}
+	if err2 == nil && user2.Settings.AllowsMatch() {
+		notifications = append(notifications, bson.M{
 			"userId":    targetUserId,
 			"type":      "match",
 			"senderId":  userId,
@@ -676,8 +678,13 @@ func getOrCreateChatRoom(ctx context.Context, userId, targetUserId, fallbackRoom
 			"avatar":    user1.AvatarURL,
 			"isRead":    false,
 			"createdAt": time.Now(),
-		},
-	})
+		})
+	}
+	if len(notifications) > 0 {
+		if _, err := notifCol.InsertMany(ctx, notifications); err != nil {
+			log.Printf("Eşleşme bildirimi kaydedilemedi: %v", err)
+		}
+	}
 
 	log.Printf("💬 Yeni sohbet odası kaydedildi: %s (%s ↔ %s)", fallbackRoomID, userId, targetUserId)
 	return fallbackRoomID, nil

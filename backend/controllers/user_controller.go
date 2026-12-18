@@ -35,6 +35,7 @@ func (r registerRequest) user() models.User {
 	return models.User{
 		Username: r.Username, Email: r.Email, Password: r.Password,
 		City: r.City, BirthDate: r.BirthDate,
+		NotificationSettings: models.DefaultNotificationSettings(),
 	}
 }
 
@@ -1067,14 +1068,14 @@ func GetNotificationSettings() gin.HandlerFunc {
 			return
 		}
 
-		var user models.User
+		user := models.NewNotificationRecipient()
 		userCollection := config.GetCollection(config.DB, "users")
 		if err := userCollection.FindOne(ctx, bson.M{"_id": objectID}).Decode(&user); err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Kullanıcı bulunamadı"})
 			return
 		}
 
-		c.JSON(http.StatusOK, gin.H{"notificationSettings": user.NotificationSettings})
+		c.JSON(http.StatusOK, gin.H{"notificationSettings": user.Settings})
 	}
 }
 

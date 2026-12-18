@@ -15,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -803,6 +804,80 @@ func ChangePassword() gin.HandlerFunc {
 	}
 }
 
+type accountDeleteFilter struct {
+	collection string
+	filter     bson.M
+}
+
+// Liste kimlikleri ve arkadaşlık istekleri ObjectID, diğer sahiplik alanları hex metindir.
+func accountDeleteFilters(id primitive.ObjectID, lists []interface{}) []accountDeleteFilter {
+	uid := id.Hex()
+	if lists == nil {
+		lists = bson.A{}
+	}
+	return []accountDeleteFilter{
+		{"list_items", bson.M{"listId": bson.M{"$in": lists}}},
+		{"lists", bson.M{"userId": uid}},
+		{"friend_requests", bson.M{"$or": bson.A{bson.M{"from": id}, bson.M{"to": id}}}},
+		{"notifications", bson.M{"$or": bson.A{bson.M{"userId": uid}, bson.M{"senderId": uid}}}},
+		{"import_jobs", bson.M{"userId": uid}},
+	}
+}
+
+func clearAccountRedis(ctx context.Context, uid string, rooms []interface{}) error {
+	r := config.RedisClient
+	watchKey := "watching:" + uid
+	data, err := r.Get(ctx, watchKey).Bytes()
+	if err != nil && err != redis.Nil {
+		return err
+	}
+	if err == nil {
+		var status models.WatchStatus
+		if err := json.Unmarshal(data, &status); err != nil {
+			return err
+		}
+		if err := r.SRem(ctx, fmt.Sprintf("movie:%d:watchers", status.TmdbID), uid).Err(); err != nil {
+			return err
+		}
+	}
+
+	pipe := r.Pipeline()
+	// ZSCAN üye ve puanı dönüşümlü verir. Yalnız bu hesabın aktif aramalarını temizle.
+	active := r.ZScan(ctx, "match_queue_active", 0, "*:"+uid, 100).Iterator()
+	for active.Next(ctx) {
+		member := active.Val()
+		if !active.Next(ctx) {
+			break
+		}
+		movie, _, _ := strings.Cut(member, ":")
+		key := "match_candidates:" + movie
+		candidates := r.ZScan(ctx, key, 0, uid+":*", 100).Iterator()
+		for candidates.Next(ctx) {
+			pipe.ZRem(ctx, key, candidates.Val())
+			candidates.Next(ctx) // puan
+		}
+		if err := candidates.Err(); err != nil {
+			return err
+		}
+		pipe.Del(ctx, "match_cancelled:"+uid+":"+movie, "match_lock:"+uid+":"+movie)
+		pipe.ZRem(ctx, "match_queue_active", member)
+	}
+	if err := active.Err(); err != nil {
+		return err
+	}
+	pipe.SRem(ctx, activeWatchingUsersKey, uid)
+	pipe.Del(ctx, watchKey, "chat:hidden:"+uid, "user_match:"+uid)
+	for _, value := range rooms {
+		roomID, ok := value.(string)
+		if !ok || roomID == "" {
+			return fmt.Errorf("geçersiz sohbet odası kimliği")
+		}
+		pipe.Del(ctx, "chatroom:"+roomID, "accept:"+roomID+":"+uid)
+	}
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
 // DeleteAccount — Kullanıcı hesabını ve ilişkili tüm verileri siler
 func DeleteAccount() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -816,30 +891,77 @@ func DeleteAccount() gin.HandlerFunc {
 			return
 		}
 
-		// Önce eşleşmeleri unmatch yapalım
-		var user models.User
-		userCollection := config.GetCollection(config.DB, "users")
-		if err := userCollection.FindOne(ctx, bson.M{"_id": objectID}).Decode(&user); err == nil {
-			for _, friendID := range user.Friends {
-				notifyUnmatch(userIDHex, friendID.Hex())
-				userCollection.UpdateOne(ctx, bson.M{"_id": friendID}, bson.M{"$pull": bson.M{"friends": objectID}})
-			}
-		}
-
-		// Sonra tablolarını sil
-		config.GetCollection(config.DB, "lists").DeleteMany(ctx, bson.M{"userId": userIDHex})
-		config.GetCollection(config.DB, "friend_requests").DeleteMany(ctx, bson.M{"$or": bson.A{bson.M{"from": userIDHex}, bson.M{"to": userIDHex}}})
-		config.GetCollection(config.DB, "notifications").DeleteMany(ctx, bson.M{"$or": bson.A{bson.M{"userId": userIDHex}, bson.M{"senderId": userIDHex}}})
-		config.GetCollection(config.DB, "chat_rooms").DeleteMany(ctx, bson.M{"$or": bson.A{bson.M{"user1Id": userIDHex}, bson.M{"user2Id": userIDHex}}})
-
-		_, err = userCollection.DeleteOne(ctx, bson.M{"_id": objectID})
-		if err != nil {
+		if err := deleteAccountData(ctx, objectID); err != nil {
+			log.Printf("Hesap temizliği tamamlanamadı: %v", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Hesap silinemedi"})
 			return
 		}
 
-		c.JSON(http.StatusOK, gin.H{"message": "Hesap ve ilişkili veriler başarıyla silindi"})
+		c.JSON(http.StatusOK, gin.H{"message": "Hesap başarıyla silindi"})
 	}
+}
+
+func accountRoomUpdate(uid string) (bson.M, bson.M) {
+	filter := bson.M{"$or": bson.A{bson.M{"user1Id": uid}, bson.M{"user2Id": uid}}}
+	update := bson.M{"$set": bson.M{"status": "unmatched", "unmatchedBy": uid, "unmatchedAt": time.Now()}}
+	return filter, update
+}
+
+func accountRelationUpdate(id primitive.ObjectID) (bson.M, bson.M) {
+	var matches bson.A
+	pull := bson.M{}
+	for _, field := range []string{"friends", "blocked_users", "unmatched_users"} {
+		matches = append(matches, bson.M{field: id})
+		pull[field] = id
+	}
+	return bson.M{"$or": matches}, bson.M{"$pull": pull}
+}
+
+func deleteAccountData(ctx context.Context, id primitive.ObjectID) error {
+	uid := id.Hex()
+	users := config.GetCollection(config.DB, "users")
+	rooms := config.GetCollection(config.DB, "chatrooms")
+	roomFilter, roomUpdate := accountRoomUpdate(uid)
+	roomIDs, err := rooms.Distinct(ctx, "roomId", roomFilter)
+	if err != nil {
+		return err
+	}
+	listIDs, err := config.GetCollection(config.DB, "lists").Distinct(ctx, "_id", bson.M{"userId": uid})
+	if err != nil {
+		return err
+	}
+	if err := clearAccountRedis(ctx, uid, roomIDs); err != nil {
+		return err
+	}
+
+	// Arkadaş olmayan eşleşmeleri de kapat. Oda ve mesaj geçmişini koru.
+	if _, err := rooms.UpdateMany(ctx, roomFilter, roomUpdate); err != nil {
+		return err
+	}
+	for _, op := range accountDeleteFilters(id, listIDs) {
+		if _, err := config.GetCollection(config.DB, op.collection).DeleteMany(ctx, op.filter); err != nil {
+			return fmt.Errorf("%s: %w", op.collection, err)
+		}
+	}
+	relationFilter, relationUpdate := accountRelationUpdate(id)
+	if _, err := users.UpdateMany(ctx, relationFilter, relationUpdate); err != nil {
+		return err
+	}
+
+	// Ana kaydı en son sil. Kısmi hata sonrası aynı işlem tekrarlanabilir.
+	if _, err := users.DeleteOne(ctx, bson.M{"_id": id}); err != nil {
+		return err
+	}
+	for _, value := range roomIDs {
+		roomID, ok := value.(string)
+		if ok {
+			broadcastToRoom(roomID, ChatMessage{
+				Type: "unmatch", SenderID: uid, RoomID: roomID,
+				Content: "Eşleşme iptal edildi", Timestamp: time.Now().Unix(),
+			})
+		}
+	}
+	return nil
 }
 
 // GetBlockedUsers — Engellenen kullanıcıları getirir

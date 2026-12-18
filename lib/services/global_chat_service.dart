@@ -77,7 +77,7 @@ class GlobalChatService {
         rooms.map((r) => r['roomId']?.toString() ?? '').toSet();
 
     // Kapanan odaları kapat (artık listede yok)
-    final toRemove = _channels.keys.toSet().difference(currentRoomIds);
+    final toRemove = _roomMeta.keys.toSet().difference(currentRoomIds);
     for (final roomId in toRemove) {
       _disconnectRoom(roomId);
     }
@@ -87,8 +87,6 @@ class GlobalChatService {
       final roomId = room['roomId']?.toString() ?? '';
       if (roomId.isEmpty) continue;
 
-      // Zaten bağlıysa atla
-      if (_channels.containsKey(roomId)) continue;
 
       _roomMeta[roomId] = _RoomMeta(
         username: _resolveRoomUsername(room),
@@ -109,11 +107,12 @@ class GlobalChatService {
   }
 
   void _connectRoom(String roomId) {
+    if (!_isAppInForeground || _channels.containsKey(roomId)) return;
     final token = AuthService.token;
     if (token == null) return;
 
     // ws:// protokolüne çevir
-    final wsBase = ApiService.baseUrl.replaceFirst('http://', 'ws://');
+    final wsBase = ApiService.baseUrl.replaceFirst('http://', 'ws://').replaceFirst('https://', 'wss://');
     final wsUrl = Uri.parse('$wsBase/ws/chat/$roomId?token=$token');
 
     try {
@@ -138,9 +137,8 @@ class GlobalChatService {
         _subscriptions[roomId] = sub;
       }).catchError((e) {
         debugPrint('[GlobalChat] $roomId bağlanılamadı: $e');
-        if (_channels[roomId] == channel) {
-          _channels.remove(roomId);
-        }
+        if (_channels[roomId] != channel) return;
+        _channels.remove(roomId);
         _subscriptions[roomId]?.cancel();
         _subscriptions.remove(roomId);
         _reconnectLater(roomId);
@@ -191,8 +189,12 @@ class GlobalChatService {
 
   void _reconnectLater(String roomId) {
     if (!_initialized) return;
+    final previous = _channels[roomId];
     Future.delayed(const Duration(seconds: 5), () {
-      if (!_initialized) return;
+      if (!_initialized || !_isAppInForeground ||
+          !_roomMeta.containsKey(roomId) || _channels[roomId] != previous) {
+        return;
+      }
       _channels.remove(roomId);
       _subscriptions[roomId]?.cancel();
       _subscriptions.remove(roomId);
@@ -268,14 +270,9 @@ class GlobalChatService {
 
   Future<void> dispose() async {
     _initialized = false;
-    for (final sub in _subscriptions.values) {
-      await sub.cancel();
+    for (final id in _roomMeta.keys.toList()) {
+      _disconnectRoom(id);
     }
-    _subscriptions.clear();
-    for (final ch in _channels.values) {
-      await ch.sink.close();
-    }
-    _channels.clear();
     _roomMeta.clear();
     _activeRoomId = null;
     _isChatListVisible = false;

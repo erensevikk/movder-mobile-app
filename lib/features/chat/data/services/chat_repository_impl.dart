@@ -14,7 +14,13 @@ class ChatRepositoryImpl implements ChatRepository {
   @override
   Future<Result<List<ChatRoomModel>>> getChatRooms() async {
     try {
-      final rawRooms = await ApiService.getChatRooms();
+      final response = await ApiService.getChatRoomsWithMeta();
+      if (response['ok'] != true) {
+        return Result.failure(AppFailure(
+          message: response['message']?.toString() ?? 'Sohbetler yüklenemedi.',
+        ));
+      }
+      final rawRooms = response['rooms'] as List;
       debugPrint('[CHAT-DIAG][ROOMS][FETCH] rawCount=${rawRooms.length}');
       final rooms = rawRooms.map((e) => Map<String, dynamic>.from(e)).toList();
 

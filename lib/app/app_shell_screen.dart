@@ -42,14 +42,13 @@ class _MainNavigatorScreenState extends State<MainNavigatorScreen>
       ),
     );
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       
       // Arka planda eşleşme ararken, o sekmeyi canlandırıp otomatik odaklanması için dinleyici
       _matchKey.currentState?.viewModel.addListener(_onMatchStatusChanged);
       
       NotificationService.instance.init(context);
-      await GlobalChatService.instance.init(<Map<String, dynamic>>[]);
       GlobalChatService.instance
           .setChatListVisible(viewModel.currentIndex == 2);
     });
@@ -62,6 +61,7 @@ class _MainNavigatorScreenState extends State<MainNavigatorScreen>
         // Eşleşme bulunduysa, kullanıcıyı o ekrana otomatik fırlatıyoruz:
         _matchKey.currentState?.setVisibility(true);
         _matchKey.currentState?.reloadWatchingStatus();
+        GlobalChatService.instance.setChatListVisible(false);
         viewModel.selectTab(1);
       }
     }
@@ -70,6 +70,7 @@ class _MainNavigatorScreenState extends State<MainNavigatorScreen>
   @override
   void dispose() {
     _matchKey.currentState?.viewModel.removeListener(_onMatchStatusChanged);
+    GlobalChatService.instance.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

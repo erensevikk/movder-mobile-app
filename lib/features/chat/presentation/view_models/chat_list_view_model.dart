@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../app/app_scope.dart';
+import '../../../../services/global_chat_service.dart';
 import '../../../../core/base/base_view_model.dart';
 import '../../../../core/base/view_effect.dart';
 import '../../data/models/chat_model.dart';
@@ -7,14 +8,36 @@ import '../../data/services/chat_repository_impl.dart';
 import '../views/chat_detail_screen.dart';
 
 class ChatListViewModel extends BaseViewModel {
-  ChatListViewModel({ChatRepository? repository, bool Function()? loggedIn})
-      : _loggedIn =
+  ChatListViewModel(
+      {ChatRepository? repository,
+      bool Function()? loggedIn,
+      Future<void> Function(List<Map<String, dynamic>>)? syncRooms})
+      : _syncRooms = syncRooms ?? GlobalChatService.instance.init,
+        _loggedIn =
             loggedIn ?? (() => AppScope.instance.authStorage.isLoggedIn),
         _repository = repository ?? const ChatRepositoryImpl();
 
   final ChatRepository _repository;
   final bool Function() _loggedIn;
   final _hiding = <String>{};
+
+  final Future<void> Function(List<Map<String, dynamic>>) _syncRooms;
+  int _loadId = 0;
+  bool _closed = false;
+  Future<void> _syncSubscriptions() {
+    final byId = {
+      for (final room in _rooms)
+        if (room.roomId.isNotEmpty) room.roomId: room
+    };
+    return _syncRooms([
+      for (final room in byId.values)
+        {
+          'roomId': room.roomId,
+          'username': room.username,
+          'avatarUrl': room.avatarUrl
+        }
+    ]);
+  }
 
   // State
   List<ChatRoomModel> _rooms = [];
@@ -83,10 +106,15 @@ class ChatListViewModel extends BaseViewModel {
     setLoading(true);
     setError(null);
 
+    final id = ++_loadId;
     final result = await _repository.getChatRooms();
+    if (id != _loadId || _closed) return;
 
     if (result.isSuccess) {
+      _error = null;
       _rooms = List.of(result.data ?? []);
+      await _syncSubscriptions();
+      if (id != _loadId || _closed) return;
     } else {
       _error =
           result.failure?.message ?? 'Sohbet odaları yüklenirken hata oluştu';
@@ -100,9 +128,13 @@ class ChatListViewModel extends BaseViewModel {
     }
     notifyListeners();
     final result = await _repository.hideChat(roomId);
+    if (_closed) return;
     _hiding.remove(roomId);
     if (result.isSuccess) {
+      _loadId++;
+      setLoading(false);
       _rooms.removeWhere((room) => room.roomId == roomId);
+      await _syncSubscriptions();
     }
     notifyListeners();
     if (result.isFailure) {
@@ -162,6 +194,7 @@ class ChatListViewModel extends BaseViewModel {
 
   @override
   Future<void> disposeViewModel() async {
+    _closed = true;
     searchController.removeListener(_onSearchChanged);
     searchController.dispose();
     await super.disposeViewModel();

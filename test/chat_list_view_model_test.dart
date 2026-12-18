@@ -29,6 +29,32 @@ class _Chats extends Fake implements ChatRepository {
 }
 
 void main() {
+  test('Abonelikler başarılı listeyle güncellenir', () async {
+    final repo = _Chats()..ids = ['a', 'a', 'b', ''];
+    final snapshots = <List<String>>[];
+    final vm = ChatListViewModel(
+        repository: repo,
+        loggedIn: () => true,
+        syncRooms: (rooms) async {
+          snapshots.add([for (final r in rooms) r['roomId'] as String]);
+        });
+    addTearDown(vm.disposeViewModel);
+    await vm.initialize();
+    repo.fail = true;
+    await vm.onRefresh();
+    expect(snapshots, [
+      ['a', 'b']
+    ]);
+    repo
+      ..fail = false
+      ..ids = ['b', 'c'];
+    await vm.onRefresh();
+    expect(snapshots.last, ['b', 'c']);
+    repo.hidden.complete(const Result.success(null));
+    await vm.hideChat('b');
+    expect(snapshots.last, ['c']);
+  });
+
   test('API false döndürdüğünde repository başarısız olur', () async {
     expect((await const ChatRepositoryImpl().hideChat('b')).isFailure, isTrue);
   });

@@ -52,3 +52,23 @@ func TestConfirmationSequence(t *testing.T) {
 		t.Fatal("Kapanış başarı sayıldı")
 	}
 }
+
+func TestCSVConsumerRecovery(t *testing.T) {
+	keys := deadLetterKeys()
+	if len(keys) != 2 || keys[0] != "movder.dead" || keys[1] != "csv_import.dead" {
+		t.Fatal(keys)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	attempts := 0
+	retryConsumer(ctx, time.Millisecond, func() error {
+		attempts++
+		if attempts == 3 {
+			cancel()
+		}
+		return amqp.ErrClosed
+	})
+	if attempts != 3 {
+		t.Fatal(attempts)
+	}
+}

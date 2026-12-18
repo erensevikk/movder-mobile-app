@@ -212,18 +212,11 @@ func (m *RabbitMQManager) setupDeadLetterExchange() error {
 		return fmt.Errorf("DLQ oluşturulamadı: %w", err)
 	}
 
-	// DLQ'yu DLX'e bağla
-	err = ch.QueueBind(
-		"movder.dlq",
-		"movder.dead",
-		"movder.dlx",
-		false,
-		nil,
-	)
-	if err != nil {
-		return fmt.Errorf("DLQ bind başarısız: %w", err)
+	for _, key := range deadLetterKeys() {
+		if err := ch.QueueBind("movder.dlq", key, "movder.dlx", false, nil); err != nil {
+			return fmt.Errorf("DLQ bind %s: %w", key, err)
+		}
 	}
-
 	log.Println("✅ DLX ve DLQ kuruldu")
 	return nil
 }
@@ -386,67 +379,68 @@ func (m *RabbitMQManager) DeclareQueueWithDLX(name, exchangeName, routingKey str
 	return q, nil
 }
 
-// Consume tüketici başlatır
+const csvDeadKey = "csv_import.dead"
+
+func deadLetterKeys() []string { return []string{"movder.dead", csvDeadKey} }
+
+func retryConsumer(ctx context.Context, delay time.Duration, run func() error) {
+	for ctx.Err() == nil {
+		err := run()
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("Tüketici bağlantısı kesildi, yeniden denenecek: %v", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}
+
+// Consume her kopuşta tek bir yeni tüketici kurar.
 func (m *RabbitMQManager) Consume(queue, consumerID string, handler func(amqp.Delivery) bool) error {
-	ch, err := m.GetConsumeChannel(consumerID)
-	if err != nil {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ctx.Err(); err != nil {
 		return err
 	}
-
-	msgs, err := ch.Consume(
-		queue,
-		consumerID,
-		false, // autoAck - manuel ack
-		false,
-		false,
-		false,
-		nil,
-	)
-	if err != nil {
-		return fmt.Errorf("tüketici başlatılamadı: %w", err)
-	}
-
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-
-		for {
-			select {
-			case <-m.ctx.Done():
-				log.Printf("🛑 Tüketici durduruldu: %s", consumerID)
-				return
-			case msg, ok := <-msgs:
-				if !ok {
-					log.Printf("⚠️ Kanal kapandı: %s", consumerID)
-					return
-				}
-
-				// Mesajı işle
-				success := handler(msg)
-				if success {
-					msg.Ack(false)
-				} else {
-					// Retry kontrolü
-					retryCount := int64(0)
-					if msg.Headers != nil {
-						if rc, ok := msg.Headers["x-retry-count"].(int64); ok {
-							retryCount = rc
-						}
+		retryConsumer(m.ctx, max(m.config.RetryDelay, time.Second), func() error {
+			if _, err := m.GetPublishChannel(); err != nil {
+				return err
+			}
+			ch, err := m.GetConsumeChannel(consumerID)
+			if err != nil {
+				return err
+			}
+			defer m.CloseConsumeChannel(consumerID)
+			msgs, err := ch.Consume(queue, consumerID, false, false, false, false, nil)
+			if err != nil {
+				return err
+			}
+			for {
+				select {
+				case <-m.ctx.Done():
+					return m.ctx.Err()
+				case msg, ok := <-msgs:
+					if !ok {
+						return amqp.ErrClosed
 					}
-
-					if retryCount < 3 {
-						// Retry - mesajı başka bir kuyruğa gönder veya geciktir
-						msg.Nack(false, false) // DLQ'ya gitsin
+					if handler(msg) {
+						err = msg.Ack(false)
 					} else {
-						// Max retry aşıldı - DLQ'ya gönder
-						msg.Nack(false, false)
+						err = msg.Nack(false, false)
+					}
+					if err != nil {
+						return err
 					}
 				}
 			}
-		}
+		})
 	}()
-
-	log.Printf("✅ Tüketici başlatıldı: %s -> %s", consumerID, queue)
 	return nil
 }
 
@@ -454,7 +448,9 @@ func (m *RabbitMQManager) Consume(queue, consumerID string, handler func(amqp.De
 func (m *RabbitMQManager) Stop() {
 	log.Println("🛑 RabbitMQ Manager durduruluyor...")
 
+	m.mu.Lock()
 	m.cancel()
+	m.mu.Unlock()
 	m.wg.Wait()
 
 	m.mu.Lock()
@@ -535,7 +531,7 @@ type PublishOption func(*PublishOptions)
 func declareCSVImportQueue(ch *amqp.Channel) (amqp.Queue, error) {
 	args := amqp.Table{
 		"x-dead-letter-exchange":    "movder.dlx",
-		"x-dead-letter-routing-key": "csv_import.dead",
+		"x-dead-letter-routing-key": csvDeadKey,
 	}
 
 	return ch.QueueDeclare("csv_import_queue", true, false, false, false, args)

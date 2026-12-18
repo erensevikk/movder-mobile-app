@@ -49,28 +49,29 @@ func processCSVMessage(msg amqp.Delivery) bool {
 	var data CSVImportMessage
 	if err := json.Unmarshal(msg.Body, &data); err != nil {
 		log.Printf("⚠️ CSV Worker: Geçersiz mesaj formatı: %v", err)
-		return true // Hatalı mesaj, tekrar denemeye gerek yok
+		return false // Geçersiz ileti DLQ’ya gider
 	}
 
 	ctx := context.Background()
-	coll := config.GetCollection(config.DB, "import_jobs")
+
 	objID, err := primitive.ObjectIDFromHex(data.JobID)
 	if err != nil {
 		log.Printf("⚠️ CSV Worker: Geçersiz Job ID: %s", data.JobID)
-		return true
+		return false
 	}
 
+	coll := config.GetCollection(config.DB, "import_jobs")
 	// Job durumunu processing yap
 	_, err = coll.UpdateOne(ctx, bson.M{"_id": objID}, bson.M{"$set": bson.M{"status": "processing", "updatedAt": time.Now()}})
 	if err != nil {
 		log.Printf("⚠️ CSV Worker: State güncellenemedi: %v", err)
-		return false // Retry
+		return false
 	}
 
 	var job models.ImportJob
 	if err := coll.FindOne(ctx, bson.M{"_id": objID}).Decode(&job); err != nil {
 		log.Printf("⚠️ CSV Worker: Job bulunamadı: %v", err)
-		return true
+		return false
 	}
 
 	// Eski parse mantığını çağıracağız (controllers içinden public olanı)

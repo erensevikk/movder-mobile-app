@@ -6,6 +6,7 @@ class MovieListModel {
     required this.name,
     required this.description,
     required this.items,
+    this.isFavorite = false,
   });
 
   factory MovieListModel.fromMap(Map<String, dynamic> map) {
@@ -21,9 +22,11 @@ class MovieListModel {
       name: (map['name'] ?? '').toString(),
       description: (map['description'] ?? '').toString(),
       items: rawItems,
+      isFavorite: map['isFavorite'] == true,
     );
   }
 
+  final bool isFavorite;
   final String id;
   final String name;
   final String description;

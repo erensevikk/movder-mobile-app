@@ -14,13 +14,25 @@ import '../../../../features/profile/data/models/movie_list_model.dart';
 import '../../../../features/profile/data/models/user_profile_model.dart';
 import '../../../../features/profile/data/models/match_history_model.dart';
 import '../../data/repositories/profile_repository.dart';
+import '../../../lists/data/repositories/lists_repository.dart';
 
 class UserDetailViewModel extends BaseViewModel {
   UserDetailViewModel({
     required this.userId,
     required this.isMe,
     required this.openImportOnStart,
-  });
+    ListsRepository? listsRepository,
+  }) : _listsRepository = listsRepository ?? AppScope.instance.listsRepository;
+
+  final ListsRepository _listsRepository;
+
+  Future<MovieListModel?> resolveFavoriteList() async {
+    if (!isMe) return null;
+    final current = favoriteList;
+    if (current != null) return current;
+    final result = await _listsRepository.ensureFavoriteList();
+    return result.data;
+  }
 
   final String userId;
   final bool isMe;
@@ -46,7 +58,7 @@ class UserDetailViewModel extends BaseViewModel {
 
   MovieListModel? get favoriteList {
     for (final list in lists) {
-      if (list.name.toLowerCase().contains('favori')) {
+      if (list.isFavorite) {
         return list;
       }
     }
@@ -103,12 +115,12 @@ class UserDetailViewModel extends BaseViewModel {
     }
 
     if (isMe) {
-      lists = await AppScope.instance.listsRepository.getMyLists();
+      lists = await _listsRepository.getMyLists();
       final matchHistResp =
           await _profileRepository.getMatchHistory(page: 1, limit: 15);
       matchHistoryItems = matchHistResp?.items ?? <MatchHistoryItemModel>[];
     } else if (profile!.canSeeProfileDetails) {
-      lists = await AppScope.instance.listsRepository.getUserLists(userId);
+      lists = await _listsRepository.getUserLists(userId);
     } else {
       lists = <MovieListModel>[];
     }

@@ -49,6 +49,10 @@ func main() {
 		panic("users semasi uygulanamadi: " + err.Error())
 	}
 
+	if err := config.PrepareFavoriteLists(); err != nil {
+		log.Printf("UYARI: Favori listeler hazırlanamadı, sonraki açılışta tekrar denenecek: %v", err)
+	}
+
 	// 3. Gin motorunu oluştur
 	r := gin.Default()
 

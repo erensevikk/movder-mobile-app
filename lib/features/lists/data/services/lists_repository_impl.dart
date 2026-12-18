@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../../../../core/base/app_failure.dart';
 import '../../../../core/base/result.dart';
 import '../../../../models/movie.dart';
@@ -7,6 +9,24 @@ import '../../../profile/data/models/movie_list_model.dart';
 import '../repositories/lists_repository.dart';
 
 class ListsRepositoryImpl implements ListsRepository {
+  @override
+  Future<Result<MovieListModel>> ensureFavoriteList() async {
+    try {
+      final response = await ApiService.put('/api/lists/favorite', {});
+      if (response.statusCode == 200) {
+        final list = MovieListModel.fromMap(
+          jsonDecode(response.body) as Map<String, dynamic>,
+        );
+        if (list.isFavorite && list.id.isNotEmpty) return Result.success(list);
+      }
+    } catch (error) {
+      return Result.failure(AppFailure(
+        message: 'Favori listesi alınamadı.', detail: error,
+      ));
+    }
+    return const Result.failure(AppFailure(message: 'Favori listesi alınamadı.'));
+  }
+
   @override
   Future<bool> addMovieToList({
     required String listId,
@@ -80,6 +100,7 @@ class ListsRepositoryImpl implements ListsRepository {
       <String, dynamic>{
         'id': listId,
         'name': newName,
+        'isFavorite': result['isFavorite'],
         'description': (result['description'] ?? '').toString(),
         'items': items,
       },

@@ -133,15 +133,7 @@ func CreateList() gin.HandlerFunc {
 			return
 		}
 
-		newList := models.List{
-			UserID:      userId,
-			Name:        input.Name,
-			Description: input.Description,
-			IsPublic:    input.IsPublic,
-			CreatedAt:   time.Now(),
-			UpdatedAt:   time.Now(),
-		}
-
+		newList := ordinaryList(userId, input)
 		result, err := collection.InsertOne(ctx, newList)
 
 		if err != nil {
@@ -470,9 +462,7 @@ func RenameList() gin.HandlerFunc {
 			return
 		}
 
-		var input struct {
-			Name string `json:"name" binding:"required"`
-		}
+		var input renameListInput
 		if err := c.ShouldBindJSON(&input); err != nil {
 			errorResponse(c, http.StatusBadRequest, "INVALID_BODY", "Yeni isim gerekli", nil)
 			return
@@ -512,14 +502,12 @@ func RenameList() gin.HandlerFunc {
 			return
 		}
 
-		_, err = listColl.UpdateOne(ctx, bson.M{"_id": listObjID}, bson.M{
-			"$set": bson.M{"name": input.Name, "updatedAt": time.Now()},
-		})
+		_, err = listColl.UpdateOne(ctx, bson.M{"_id": listObjID, "userId": userID}, input.update())
 		if err != nil {
 			errorResponse(c, http.StatusInternalServerError, "LIST_RENAME_FAILED", "Liste adı güncellenemedi", err.Error())
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"message": "Liste adı güncellendi!", "name": input.Name})
+		c.JSON(http.StatusOK, gin.H{"message": "Liste adı güncellendi!", "name": input.Name, "isFavorite": list.IsFavorite})
 	}
 }
 
@@ -1467,4 +1455,52 @@ func importPublishResult(err error, now time.Time) (int, bson.M) {
 		return http.StatusAccepted, nil
 	}
 	return http.StatusServiceUnavailable, bson.M{"$set": bson.M{"status": "failed", "updatedAt": now}}
+}
+
+func ordinaryList(userId string, input models.CreateListInput) models.List {
+	return models.List{
+		UserID:      userId,
+		Name:        input.Name,
+		Description: input.Description,
+		IsPublic:    input.IsPublic,
+		CreatedAt:   time.Now(),
+		UpdatedAt:   time.Now(),
+	}
+
+}
+
+type renameListInput struct {
+	Name string `json:"name" binding:"required"`
+}
+
+func (input renameListInput) update() bson.M {
+	return bson.M{"$set": bson.M{"name": input.Name, "updatedAt": time.Now()}}
+}
+
+// Liste seçimini ve sahipliğini yalnız sunucu belirler.
+func EnsureFavoriteList() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		owner, ok := mustUserID(c)
+		if !ok {
+			return
+		}
+		if !config.FavoriteListsReady() {
+			errorResponse(c, http.StatusServiceUnavailable, "FAVORITES_UNAVAILABLE", "Favori listesi şu anda kullanılamıyor.", nil)
+			return
+		}
+		ctx, cancel, _ := requestContext(c)
+		defer cancel()
+		col := config.GetCollection(config.DB, "lists")
+		filter := bson.M{"userId": owner, "isFavorite": true}
+		var list models.List
+		err := col.FindOneAndUpdate(ctx, filter, bson.M{"$setOnInsert": models.NewFavoriteList(owner)}, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&list)
+		if mongo.IsDuplicateKeyError(err) {
+			err = col.FindOne(ctx, filter).Decode(&list)
+		}
+		if err != nil {
+			errorResponse(c, http.StatusInternalServerError, "FAVORITE_LIST_FAILED", "Favori listesi hazırlanamadı.", nil)
+			return
+		}
+		c.JSON(http.StatusOK, list)
+	}
 }

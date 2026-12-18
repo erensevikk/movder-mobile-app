@@ -128,14 +128,7 @@ func RegisterUser() gin.HandlerFunc {
 
 		// 7. Yeni kullanıcı için "Favori Filmler" listesini otomatik oluştur
 		listColl := config.GetCollection(config.DB, "lists")
-		_, listErr := listColl.InsertOne(ctx, models.List{
-			UserID:      user.ID.Hex(),
-			Name:        "Favori Filmler",
-			Description: "Favori filmlerim",
-			IsPublic:    true,
-			CreatedAt:   time.Now(),
-			UpdatedAt:   time.Now(),
-		})
+		_, listErr := listColl.InsertOne(ctx, models.NewFavoriteList(user.ID.Hex()))
 		if listErr != nil {
 			log.Printf("[REGISTER] Favori Filmler listesi olusturulamadi -> userId=%s err=%v", user.ID.Hex(), listErr)
 			// Liste hatası kritik değil, kayıt yine de başarılı sayılır

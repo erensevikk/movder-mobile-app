@@ -8,6 +8,7 @@ import (
 
 // List â€” Kullanıcının oluşturduğu film koleksiyonları (Kategoriler)
 type List struct {
+	IsFavorite  bool               `json:"isFavorite" bson:"isFavorite"`
 	ID          primitive.ObjectID `json:"id,omitempty" bson:"_id,omitempty"`
 	UserID      string             `json:"userId" bson:"userId"`                             // Listeyi oluşturan kişi
 	Name        string             `json:"name" bson:"name" binding:"required,min=2,max=50"` // Örn: "Ağlatanlar", "Aksiyon Zirvesi"
@@ -42,4 +43,11 @@ type AddToListInput struct {
 	TmdbID    int    `json:"tmdbId" binding:"required"`
 	MovieName string `json:"movieName" binding:"required"`
 	PosterURL string `json:"posterUrl"`
+}
+
+const FavoriteListName = "Favori Filmler"
+
+func NewFavoriteList(owner string) List {
+	now := time.Now()
+	return List{UserID: owner, Name: FavoriteListName, Description: "Favori filmlerim", IsPublic: true, IsFavorite: true, CreatedAt: now, UpdatedAt: now}
 }

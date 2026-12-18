@@ -12,7 +12,8 @@ func ListRoutes(r *gin.Engine) {
 	lists.Use(middleware.AuthMiddleware()) // Sadece giriş yapmış kullanıcılar kategori oluşturabilir ve ekleyebilir
 	{
 		// Liste Yönetimi
-		lists.POST("/", controllers.CreateList())              // Yeni liste (kategori) oluştur
+		lists.POST("/", controllers.CreateList()) // Yeni liste (kategori) oluştur
+		lists.PUT("/favorite", controllers.EnsureFavoriteList())
 		lists.GET("/my", controllers.GetMyLists())             // Kendi listelerimi getir
 		lists.GET("/user/:userId", controllers.GetUserLists()) // Belirli bir kullanıcının genel listelerini getir
 

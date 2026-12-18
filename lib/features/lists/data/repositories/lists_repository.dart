@@ -3,6 +3,8 @@ import '../../../../models/movie.dart';
 import '../../../profile/data/models/movie_list_model.dart';
 
 abstract class ListsRepository {
+  Future<Result<MovieListModel>> ensureFavoriteList();
+
   Future<List<MovieListModel>> getMyLists();
 
   Future<List<MovieListModel>> getUserLists(String userId);

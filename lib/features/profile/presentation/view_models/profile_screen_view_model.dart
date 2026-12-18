@@ -85,12 +85,8 @@ class ProfileScreenViewModel extends BaseViewModel {
   }
 
   List<MovieListModel> get _orderedListsForCover {
-    final favorites = lists
-        .where((list) => list.name.toLowerCase().contains('favori'))
-        .toList();
-    final others = lists
-        .where((list) => !list.name.toLowerCase().contains('favori'))
-        .toList();
+    final favorites = lists.where((list) => list.isFavorite);
+    final others = lists.where((list) => !list.isFavorite);
     return <MovieListModel>[...favorites, ...others];
   }
 

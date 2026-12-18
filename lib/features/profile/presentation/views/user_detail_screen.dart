@@ -714,24 +714,13 @@ class _UserDetailScreenState extends State<UserDetailScreen>
         await _showFavoriteMoviesModal(existingIds: existingIds);
     if (!mounted || selectedMovies == null || selectedMovies.isEmpty) return;
 
-    MovieListModel? targetList = favoriteList;
-
+    final targetList = await vm.resolveFavoriteList();
+    if (!mounted) return;
     if (targetList == null) {
-      final createdResult = await AppScope.instance.listsRepository.createList(
-        name: 'Favori Filmler',
-        description: 'Profilde öne çıkan favori filmler',
-        isPublic: true,
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Favori listesi alınamadı.')),
       );
-
-      if (createdResult.isFailure || createdResult.data == null) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Favori listesi oluşturulamadı.')),
-        );
-        return;
-      }
-
-      targetList = createdResult.data!;
+      return;
     }
 
     final toAdd = selectedMovies
@@ -1077,7 +1066,7 @@ class _UserDetailScreenState extends State<UserDetailScreen>
     }
 
     final otherLists = vm.lists
-        .where((l) => !l.name.toLowerCase().contains('favori'))
+        .where((l) => !l.isFavorite)
         .toList();
 
     if (otherLists.isEmpty) {

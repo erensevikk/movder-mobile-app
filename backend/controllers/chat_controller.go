@@ -79,22 +79,7 @@ func isRateLimited(ip string) bool {
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
-	CheckOrigin: func(r *http.Request) bool {
-		origin := r.Header.Get("Origin")
-
-		// Development: tüm origin'lere izin ver
-		if config.GetAllowedOrigins() == "*" {
-			return true
-		}
-
-		// Production: sadece whitelist'teki origin'lere izin ver
-		if origin != "" && !config.IsOriginAllowed(origin) {
-			log.Printf("⚠️  WebSocket origin reddedildi: %s", origin)
-			return false
-		}
-
-		return true
-	},
+	CheckOrigin:     allowWebSocketOrigin,
 }
 
 // Aktif sohbet odaları: roomID -> userID -> user'a ait aktif websocket bağlantıları
@@ -692,87 +677,6 @@ func GetChatRooms() gin.HandlerFunc {
 	}
 }
 
-// GetChatMessages — Bir sohbet odasının mesaj geçmişini döner
-// GET /api/chat/rooms/:roomId/messages?limit=50
-func GetChatMessages() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		ctx, cancel, _ := requestContext(c)
-		defer cancel()
-
-		userId, ok := mustUserID(c)
-		if !ok {
-			return
-		}
-		roomID := c.Param("roomId")
-		if strings.TrimSpace(roomID) == "" {
-			// roomId path param eksik veya boş
-			errorResponse(c, http.StatusBadRequest, "INVALID_ROOM_ID", "Geçerli bir roomId gerekli", nil)
-			return
-		}
-
-		// Kullanıcının bu odada yetkisi var mı?
-		roomsCol := config.GetCollection(config.DB, "chatrooms")
-		var room struct {
-			User1ID string `bson:"user1Id"`
-			User2ID string `bson:"user2Id"`
-		}
-		err := roomsCol.FindOne(ctx, bson.M{
-			"roomId": roomID,
-			"$or": bson.A{
-				bson.M{"user1Id": userId},
-				bson.M{"user2Id": userId},
-			},
-		}).Decode(&room)
-		if err != nil {
-			// Odaya erişim yetkisi yok
-			errorResponse(c, http.StatusForbidden, "FORBIDDEN", "Bu odaya erişim yetkiniz yok", nil)
-			return
-		}
-
-		msgsCol := config.GetCollection(config.DB, "messages")
-		// Kullanıcı bu odayı gizlediyse, sadece gizleme sonrası mesajları göster
-		msgFilter := bson.M{"roomId": roomID, "type": "message"}
-		hiddenKey := "chat:hidden:" + userId
-		if tsStr, err := config.RedisClient.HGet(ctx, hiddenKey, roomID).Result(); err == nil {
-			if hideTS, parseErr := strconv.ParseInt(tsStr, 10, 64); parseErr == nil && hideTS > 0 {
-				msgFilter["timestamp"] = bson.M{"$gt": hideTS}
-			}
-		}
-		cursor, err := msgsCol.Find(ctx, msgFilter)
-		if err != nil {
-			// Mesajlar çekilirken hata oluştu
-			errorResponse(c, http.StatusInternalServerError, "MESSAGES_QUERY_FAILED", "Mesajlar alınamadı", err.Error())
-			return
-		}
-		defer cursor.Close(ctx)
-
-		var messages []map[string]interface{}
-		for cursor.Next(ctx) {
-			var msg ChatMessage
-			if err := cursor.Decode(&msg); err != nil {
-				continue
-			}
-			messages = append(messages, map[string]interface{}{
-				"_id":        msg.ID.Hex(),
-				"roomId":     msg.RoomID,
-				"senderId":   msg.SenderID,
-				"receiverId": msg.ReceiverID,
-				"senderName": msg.SenderName,
-				"content":    msg.Content,
-				"timestamp":  msg.Timestamp,
-				"status":     msg.Status,
-				"isMe":       msg.SenderID == userId,
-			})
-		}
-
-		if messages == nil {
-			messages = []map[string]interface{}{}
-		}
-
-		c.JSON(http.StatusOK, messages)
-	}
-}
-
 // HideChatRoom - bir sohbeti sadece isteği atan kullanıcı için gizler.
 // DELETE /api/chat/rooms/:roomId
 func HideChatRoom() gin.HandlerFunc {
@@ -871,4 +775,9 @@ func (c *chatConn) startHeartbeat(wait time.Duration) (func(), error) {
 		}
 	}()
 	return func() { close(done) }, nil
+}
+
+func allowWebSocketOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	return origin == "" || config.IsOriginAllowed(origin)
 }

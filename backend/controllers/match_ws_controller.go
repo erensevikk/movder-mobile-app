@@ -22,9 +22,7 @@ import (
 var matchWSUpgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
-	CheckOrigin: func(r *http.Request) bool {
-		return true // Dev ortamında tüm originlere izin ver
-	},
+	CheckOrigin:     allowWebSocketOrigin,
 }
 
 // HandleMatchWebSocket WS upgrade handler. JWT doğrulaması query param'dan yapılır.

@@ -129,3 +129,20 @@ func TestIdleChatPong(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWebSocketOriginPolicy(t *testing.T) {
+	t.Setenv("ALLOWED_ORIGINS", "https://a.test, https://b.test")
+	for origin, want := range map[string]bool{"": true, "https://b.test": true, "https://bad.test": false} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Header.Set("Origin", origin)
+		if upgrader.CheckOrigin(req) != want || matchWSUpgrader.CheckOrigin(req) != want {
+			t.Fatal(origin)
+		}
+	}
+	t.Setenv("ALLOWED_ORIGINS", "*")
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Origin", "https://other.test")
+	if !matchWSUpgrader.CheckOrigin(req) || !upgrader.CheckOrigin(req) {
+		t.Fatal("Geliştirme ortamı")
+	}
+}

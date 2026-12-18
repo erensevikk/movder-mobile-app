@@ -98,27 +98,18 @@ func (p *WorkerPool) PendingTasks() int {
 	return len(p.taskChan)
 }
 
-// Global worker pools for different operation types
-var (
-	// MessagePersistencePool handles message saves (buffer: 1000, workers: 10)
-	MessagePersistencePool *WorkerPool
-
-	// ReadReceiptPool handles read receipt updates (buffer: 500, workers: 5)
-	ReadReceiptPool *WorkerPool
-)
+// ReadReceiptPool okundu güncellemelerini işler.
+var ReadReceiptPool *WorkerPool
 
 // InitWorkerPools initializes global worker pools
 func InitWorkerPools() {
-	MessagePersistencePool = NewWorkerPool(10, 1000)
+
 	ReadReceiptPool = NewWorkerPool(5, 500)
 	log.Println("✅ Global worker pools initialized")
 }
 
 // CloseWorkerPools closes all global worker pools
 func CloseWorkerPools() {
-	if MessagePersistencePool != nil {
-		MessagePersistencePool.Close()
-	}
 	if ReadReceiptPool != nil {
 		ReadReceiptPool.Close()
 	}

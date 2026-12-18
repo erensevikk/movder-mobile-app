@@ -36,3 +36,17 @@ func TestWorkerClose(t *testing.T) {
 		t.Fatal("Kapanmış havuz görev kabul etti")
 	}
 }
+
+func TestReceiptPoolLifecycle(t *testing.T) {
+	old := ReadReceiptPool
+	defer func() { ReadReceiptPool = old }()
+	InitWorkerPools()
+	ran := false
+	if !ReadReceiptPool.Submit(func(any) { ran = true }, nil) {
+		t.Fatal("Görev alınmadı")
+	}
+	CloseWorkerPools()
+	if !ran || ReadReceiptPool.Submit(func(any) {}, nil) {
+		t.Fatal("Okundu havuzu kapatılamadı")
+	}
+}

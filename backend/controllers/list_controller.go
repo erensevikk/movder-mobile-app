@@ -96,7 +96,7 @@ var (
 	importPreviewStoreMu sync.Mutex
 )
 
-// CreateList â€” Yeni bir liste (Kategori) oluÅŸturur
+// CreateList — Yeni bir liste (Kategori) oluşturur
 func CreateList() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userId, ok := mustUserID(c)
@@ -149,11 +149,11 @@ func CreateList() gin.HandlerFunc {
 			return
 		}
 
-		c.JSON(http.StatusCreated, gin.H{"message": "Liste baÅŸarÄ±yla oluÅŸturuldu", "listId": result.InsertedID})
+		c.JSON(http.StatusCreated, gin.H{"message": "Liste başarıyla oluşturuldu", "listId": result.InsertedID})
 	}
 }
 
-// GetMyLists â€” KullanÄ±cÄ±nÄ±n oluÅŸturduÄŸu tÃ¼m listeleri (kategorileri) getirir
+// GetMyLists — Kullanıcının oluşturduğu tüm listeleri (kategorileri) getirir
 func GetMyLists() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userId, ok := mustUserID(c)
@@ -248,7 +248,7 @@ func GetUserLists() gin.HandlerFunc {
 	}
 }
 
-// AddMovieToList â€” Belirli bir listeye film ekler
+// AddMovieToList — Belirli bir listeye film ekler
 func AddMovieToList() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userId, ok := mustUserID(c)
@@ -305,7 +305,7 @@ func AddMovieToList() gin.HandlerFunc {
 	}
 }
 
-// GetListItems â€” Bir listenin iÃ§indeki tÃ¼m filmleri getirir
+// GetListItems — Bir listenin içindeki tüm filmleri getirir
 func GetListItems() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		viewerIDHex, ok := mustUserID(c)
@@ -846,7 +846,7 @@ func ResolveTargetListPublic(
 		}
 		id, ok := res.InsertedID.(primitive.ObjectID)
 		if !ok {
-			return primitive.NilObjectID, false, errors.New("liste ID oluÅŸturulamadÄ±")
+			return primitive.NilObjectID, false, errors.New("liste ID oluşturulamadı")
 		}
 		return id, false, nil
 	}
@@ -879,7 +879,7 @@ func ResolveTargetListPublic(
 		}
 		id, ok := res.InsertedID.(primitive.ObjectID)
 		if !ok {
-			return primitive.NilObjectID, false, errors.New("kopya liste ID oluÅŸturulamadÄ±")
+			return primitive.NilObjectID, false, errors.New("kopya liste ID oluşturulamadı")
 		}
 		return id, false, nil
 	}

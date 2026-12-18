@@ -17,6 +17,15 @@ func LoadEnv() {
 	}
 }
 
+// MustJWTSecret başlangıçta çağrılır. Eksik anahtarla token üretilmez veya doğrulanmaz.
+func MustJWTSecret() string {
+	secret := os.Getenv("JWT_SECRET")
+	if strings.TrimSpace(secret) == "" || strings.TrimSpace(secret) == "default_secret" {
+		log.Fatal("JWT_SECRET geçerli bir anahtar olmalıdır")
+	}
+	return secret
+}
+
 // GetEnv ortam değişkenini okur, yoksa varsayılan değeri döner
 func GetEnv(key, fallback string) string {
 	value := os.Getenv(key)

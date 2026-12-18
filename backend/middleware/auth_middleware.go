@@ -32,7 +32,7 @@ func AuthMiddleware() gin.HandlerFunc {
 		tokenString := parts[1]
 
 		// 3. Token'ı doğrula
-		jwtSecret := config.GetEnv("JWT_SECRET", "default_secret")
+		jwtSecret := config.MustJWTSecret()
 		token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
 			// HMAC yöntemi doğrulaması (algorithm confusion saldırısına karşı)
 			if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {

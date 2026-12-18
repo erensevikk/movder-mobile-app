@@ -25,6 +25,7 @@ func main() {
 
 	// 1. Ortam degiskenlerini yukle (.env)
 	config.LoadEnv()
+	config.MustJWTSecret()
 	log.Printf("[DEBUG] FEATURE_LETTERBOXD_IMPORT=%q", config.GetEnv("FEATURE_LETTERBOXD_IMPORT", ""))
 
 	// 2. Veritabanlarini ve servisleri baslat

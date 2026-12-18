@@ -141,7 +141,7 @@ func RegisterUser() gin.HandlerFunc {
 			log.Printf("[REGISTER] Favori Filmler listesi olusturuldu -> userId=%s", user.ID.Hex())
 		}
 
-		jwtSecret := config.GetEnv("JWT_SECRET", "default_secret")
+		jwtSecret := config.MustJWTSecret()
 		token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 			"userId":   user.ID.Hex(),
 			"email":    user.Email,
@@ -209,7 +209,7 @@ func LoginUser() gin.HandlerFunc {
 		}
 
 		// 4. JWT token üret
-		jwtSecret := config.GetEnv("JWT_SECRET", "default_secret")
+		jwtSecret := config.MustJWTSecret()
 		token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 			"userId":   user.ID.Hex(),
 			"email":    user.Email,

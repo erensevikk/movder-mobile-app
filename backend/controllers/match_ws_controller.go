@@ -76,7 +76,7 @@ func HandleMatchWebSocket() gin.HandlerFunc {
 
 // verifyMatchToken JWT token'ı doğrular ve userId döner.
 func verifyMatchToken(tokenString string) (string, error) {
-	jwtSecret := config.GetEnv("JWT_SECRET", "default_secret")
+	jwtSecret := config.MustJWTSecret()
 	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, jwt.ErrSignatureInvalid

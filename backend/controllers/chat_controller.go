@@ -302,7 +302,7 @@ func HandleWebSocket() gin.HandlerFunc {
 // ─── WebSocket Yardımcı Fonksiyonları ──────────────────────
 
 func validateWSToken(tokenStr string) (string, string, error) {
-	jwtSecret := config.GetEnv("JWT_SECRET", "default_secret")
+	jwtSecret := config.MustJWTSecret()
 
 	token, err := jwt.Parse(tokenStr, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {

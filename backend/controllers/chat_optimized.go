@@ -28,103 +28,12 @@ func GetChatRoomsOptimized() gin.HandlerFunc {
 
 		roomsCol := config.GetCollection(config.DB, "chatrooms")
 
-		// Aggregation pipeline - tek sorguda tüm verileri al
-		pipeline := []bson.M{
-			{
-				"$match": bson.M{
-					"$or": bson.A{
-						bson.M{"user1Id": userId},
-						bson.M{"user2Id": userId},
-					},
-				},
-			},
-			{
-				"$lookup": bson.M{
-					"from": "messages",
-					"let":  bson.M{"roomId": "$roomId"},
-					"pipeline": []bson.M{
-						{
-							"$match": bson.M{
-								"$expr": bson.M{"$eq": bson.A{"$roomId", "$$roomId"}},
-								"type":  "message",
-							},
-						},
-						{"$sort": bson.M{"timestamp": -1}},
-						{"$limit": 1},
-						{
-							"$project": bson.M{
-								"content":   1,
-								"timestamp": 1,
-								"senderId":  1,
-								"status":    1,
-							},
-						},
-					},
-					"as": "lastMessageData",
-				},
-			},
-			{
-				"$lookup": bson.M{
-					"from": "messages",
-					"let":  bson.M{"roomId": "$roomId"},
-					"pipeline": []bson.M{
-						{
-							"$match": bson.M{
-								"$expr":    bson.M{"$eq": bson.A{"$roomId", "$$roomId"}},
-								"senderId": bson.M{"$ne": userId},
-								"type":     "message",
-								"status":   bson.M{"$in": bson.A{"sent", "delivered"}},
-							},
-						},
-						{"$count": "count"},
-					},
-					"as": "unreadData",
-				},
-			},
-			{
-				"$addFields": bson.M{
-					"otherUserId": bson.M{
-						"$cond": bson.M{
-							"if":   bson.M{"$eq": bson.A{"$user1Id", userId}},
-							"then": "$user2Id",
-							"else": "$user1Id",
-						},
-					},
-				},
-			},
-			{
-				"$lookup": bson.M{
-					"from":         "users",
-					"localField":   "otherUserId",
-					"foreignField": "_id",
-					"as":           "otherUserData",
-				},
-			},
-			{
-				"$unwind": bson.M{
-					"path":                       "$otherUserData",
-					"preserveNullAndEmptyArrays": true,
-				},
-			},
-			{
-				"$project": bson.M{
-					"roomId":        1,
-					"otherUserId":   1,
-					"username":      "$otherUserData.username",
-					"avatarUrl":     "$otherUserData.avatarUrl",
-					"movieName":     1,
-					"posterUrl":     1,
-					"status":        1,
-					"unmatchedBy":   1,
-					"lastMessage":   bson.M{"$arrayElemAt": bson.A{"$lastMessageData.content", 0}},
-					"lastTimestamp": bson.M{"$arrayElemAt": bson.A{"$lastMessageData.timestamp", 0}},
-					"lastSenderId":  bson.M{"$arrayElemAt": bson.A{"$lastMessageData.senderId", 0}},
-					"unreadCount":   bson.M{"$arrayElemAt": bson.A{"$unreadData.count", 0}},
-				},
-			},
-			{"$sort": bson.M{"lastTimestamp": -1}},
+		hidden, err := config.RedisClient.HGetAll(ctx, "chat:hidden:"+userId).Result()
+		if err != nil {
+			errorResponse(c, http.StatusServiceUnavailable, "CHAT_HIDE_FAILED", "Gizlenen sohbetler okunamadı", nil)
+			return
 		}
-
+		pipeline := chatRoomPipeline(userId, hidden)
 		cursor, err := roomsCol.Aggregate(ctx, pipeline)
 		if err != nil {
 			log.Printf("⚠️ GetChatRoomsOptimized aggregation failed: %v", err)
@@ -163,6 +72,10 @@ func GetChatRoomsOptimized() gin.HandlerFunc {
 			lastMessage, _ := room["lastMessage"].(string)
 			lastSenderID, _ := room["lastSenderId"].(string)
 			lastTimestamp, _ := room["lastTimestamp"].(int64)
+			roomID, _ := room["roomId"].(string)
+			if !roomVisible(hidden[roomID], lastTimestamp) {
+				continue
+			}
 			if strings.TrimSpace(lastMessage) != "" && lastSenderID == userId {
 				lastMessage = "Sen: " + lastMessage
 			}
@@ -331,4 +244,119 @@ func GetChatMessagesPaginated() gin.HandlerFunc {
 
 		c.JSON(http.StatusOK, response)
 	}
+}
+
+func roomVisible(raw string, last int64) bool {
+	hiddenAt, _ := strconv.ParseInt(raw, 10, 64)
+	return hiddenAt <= 0 || last > hiddenAt
+}
+
+func chatRoomPipeline(userId string, hidden map[string]string) []bson.M {
+	var branches bson.A
+	for id, raw := range hidden {
+		if ts, err := strconv.ParseInt(raw, 10, 64); err == nil && ts > 0 {
+			branches = append(branches, bson.M{"case": bson.M{"$eq": bson.A{"$roomId", id}}, "then": ts})
+		}
+	}
+	var cutoff any = int64(0)
+	if len(branches) > 0 {
+		cutoff = bson.M{"$switch": bson.M{"branches": branches, "default": 0}}
+	}
+	return []bson.M{
+		{
+			"$match": bson.M{
+				"$or": bson.A{
+					bson.M{"user1Id": userId},
+					bson.M{"user2Id": userId},
+				},
+			},
+		},
+		{
+			"$addFields": bson.M{"hiddenAt": cutoff}},
+		{"$lookup": bson.M{
+			"from": "messages",
+			"let":  bson.M{"roomId": "$roomId", "hiddenAt": "$hiddenAt"},
+			"pipeline": []bson.M{
+				{
+					"$match": bson.M{
+						"$expr": bson.M{"$and": bson.A{bson.M{"$eq": bson.A{"$roomId", "$$roomId"}}, bson.M{"$gt": bson.A{"$timestamp", "$$hiddenAt"}}}},
+						"type":  "message",
+					},
+				},
+				{"$sort": bson.M{"timestamp": -1}},
+				{"$limit": 1},
+				{
+					"$project": bson.M{
+						"content":   1,
+						"timestamp": 1,
+						"senderId":  1,
+						"status":    1,
+					},
+				},
+			},
+			"as": "lastMessageData",
+		},
+		},
+		{
+			"$lookup": bson.M{
+				"from": "messages",
+				"let":  bson.M{"roomId": "$roomId", "hiddenAt": "$hiddenAt"},
+				"pipeline": []bson.M{
+					{
+						"$match": bson.M{
+							"$expr":    bson.M{"$and": bson.A{bson.M{"$eq": bson.A{"$roomId", "$$roomId"}}, bson.M{"$gt": bson.A{"$timestamp", "$$hiddenAt"}}}},
+							"senderId": bson.M{"$ne": userId},
+							"type":     "message",
+							"status":   bson.M{"$in": bson.A{"sent", "delivered"}},
+						},
+					},
+					{"$count": "count"},
+				},
+				"as": "unreadData",
+			},
+		},
+		{
+			"$addFields": bson.M{
+				"otherUserId": bson.M{
+					"$cond": bson.M{
+						"if":   bson.M{"$eq": bson.A{"$user1Id", userId}},
+						"then": "$user2Id",
+						"else": "$user1Id",
+					},
+				},
+			},
+		},
+		{
+			"$lookup": bson.M{
+				"from":         "users",
+				"localField":   "otherUserId",
+				"foreignField": "_id",
+				"as":           "otherUserData",
+			},
+		},
+		{
+			"$unwind": bson.M{
+				"path":                       "$otherUserData",
+				"preserveNullAndEmptyArrays": true,
+			},
+		},
+		{
+			"$project": bson.M{
+				"roomId":        1,
+				"otherUserId":   1,
+				"username":      "$otherUserData.username",
+				"avatarUrl":     "$otherUserData.avatarUrl",
+				"movieName":     1,
+				"posterUrl":     1,
+				"status":        1,
+				"unmatchedBy":   1,
+				"lastMessage":   bson.M{"$arrayElemAt": bson.A{"$lastMessageData.content", 0}},
+				"lastTimestamp": bson.M{"$arrayElemAt": bson.A{"$lastMessageData.timestamp", 0}},
+				"lastSenderId":  bson.M{"$arrayElemAt": bson.A{"$lastMessageData.senderId", 0}},
+				"unreadCount":   bson.M{"$arrayElemAt": bson.A{"$unreadData.count", 0}},
+			},
+		},
+		{"$sort": bson.M{"lastTimestamp": -1}},
+	}
+
 }

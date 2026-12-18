@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
@@ -164,28 +166,17 @@ func GetChatMessagesPaginated() gin.HandlerFunc {
 		// Mesajlar açıldığında read statüsünü güncelle
 		markMessagesAsRead(roomID, userId)
 
-		// Filtre oluştur
-		msgFilter := bson.M{
-			"roomId": roomID,
-			"type":   "message",
+		hidden, err := config.RedisClient.HGet(ctx, "chat:hidden:"+userId, roomID).Result()
+		if err != nil && err != redis.Nil {
+			errorResponse(c, http.StatusServiceUnavailable, "CHAT_HIDE_FAILED", "Gizleme zamanı okunamadı", nil)
+			return
 		}
-
-		// Cursor varsa sadece ondan sonraki mesajları al (eskiden yeniye)
-		if cursorTimestamp > 0 {
-			msgFilter["timestamp"] = bson.M{"$lt": cursorTimestamp}
-		}
-
-		// Gizleme kontrolü
-		hiddenKey := "chat:hidden:" + userId
-		if tsStr, err := config.RedisClient.HGet(ctx, hiddenKey, roomID).Result(); err == nil {
-			if hideTS, parseErr := strconv.ParseInt(tsStr, 10, 64); parseErr == nil && hideTS > 0 {
-				msgFilter["timestamp"] = bson.M{"$gt": hideTS}
-			}
-		}
+		hideTS, _ := strconv.ParseInt(hidden, 10, 64)
+		msgFilter := messagePageFilter(roomID, hideTS, cursorTimestamp, c.Query("cursorId"))
 
 		// Sorgu seçenekleri: sıralı, limitli
 		findOpts := options.Find().
-			SetSort(bson.D{{Key: "timestamp", Value: -1}}).
+			SetSort(bson.D{{Key: "timestamp", Value: -1}, {Key: "_id", Value: -1}}).
 			SetLimit(int64(limit))
 
 		cursor, err := msgsCol.Find(ctx, msgFilter, findOpts)
@@ -363,4 +354,24 @@ func chatRoomPipeline(userId string, hidden map[string]string) []bson.M {
 		{"$sort": bson.M{"lastTimestamp": -1}},
 	}
 
+}
+
+// cursor sayısal kalır. cursorId önceki sayfanın son mesajının isteğe bağlı _id değeridir.
+func messagePageFilter(room string, hidden, cursor int64, cursorID string) bson.M {
+	filter := bson.M{"roomId": room, "type": "message"}
+	var conditions bson.A
+	if hidden > 0 {
+		conditions = append(conditions, bson.M{"timestamp": bson.M{"$gt": hidden}})
+	}
+	if cursor > 0 {
+		before := bson.M{"timestamp": bson.M{"$lt": cursor}}
+		if id, err := primitive.ObjectIDFromHex(cursorID); err == nil {
+			before = bson.M{"$or": bson.A{before, bson.M{"timestamp": cursor, "_id": bson.M{"$lt": id}}}}
+		}
+		conditions = append(conditions, before)
+	}
+	if len(conditions) > 0 {
+		filter["$and"] = conditions
+	}
+	return filter
 }

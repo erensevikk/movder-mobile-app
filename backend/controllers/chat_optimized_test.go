@@ -2,6 +2,8 @@ package controllers
 
 import (
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+	"reflect"
 	"testing"
 )
 
@@ -33,5 +35,36 @@ func TestRoomUserLookup(t *testing.T) {
 	}
 	if project["otherUserId"] != 1 || project["username"] != "$otherUserData.username" || project["avatarUrl"] != "$otherUserData.avatar_url" {
 		t.Fatal(project)
+	}
+}
+
+func TestHiddenMessagePages(t *testing.T) {
+	first := messagePageFilter("r", 10, 0, "")
+	lower := bson.M{"timestamp": bson.M{"$gt": int64(10)}}
+	if !reflect.DeepEqual(first["$and"], bson.A{lower}) {
+		t.Fatal(first)
+	}
+	upper := bson.M{"timestamp": bson.M{"$lt": int64(15)}}
+	for _, raw := range []string{"", "invalid"} {
+		page := messagePageFilter("r", 10, 15, raw)
+		if !reflect.DeepEqual(page["$and"], bson.A{lower, upper}) {
+			t.Fatal(page)
+		}
+		bounds := page["$and"].(bson.A)
+		var visible []int64
+		for _, ts := range []int64{17, 15, 14, 11, 10, 9} {
+			if ts > bounds[0].(bson.M)["timestamp"].(bson.M)["$gt"].(int64) && ts < bounds[1].(bson.M)["timestamp"].(bson.M)["$lt"].(int64) {
+				visible = append(visible, ts)
+			}
+		}
+		if !reflect.DeepEqual(visible, []int64{14, 11}) {
+			t.Fatal(visible)
+		}
+	}
+	id := primitive.NewObjectID()
+	tied := messagePageFilter("r", 10, 15, id.Hex())
+	sameSecond := bson.M{"timestamp": int64(15), "_id": bson.M{"$lt": id}}
+	if !reflect.DeepEqual(tied["$and"], bson.A{lower, bson.M{"$or": bson.A{upper, sameSecond}}}) {
+		t.Fatal(tied)
 	}
 }

@@ -22,6 +22,21 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+type registerRequest struct {
+	Username  string `json:"username" binding:"required,min=3,max=30"`
+	Email     string `json:"email" binding:"required,email"`
+	Password  string `json:"password" binding:"required,min=6"`
+	City      string `json:"city" binding:"required"`
+	BirthDate string `json:"birthDate" binding:"required"`
+}
+
+func (r registerRequest) user() models.User {
+	return models.User{
+		Username: r.Username, Email: r.Email, Password: r.Password,
+		City: r.City, BirthDate: r.BirthDate,
+	}
+}
+
 // RegisterUser — Kullanıcı kaydı
 // Input doğrulama: Gin binding tag'leri (required, email, min, max)
 // Güvenlik: bcrypt ile şifre hash'leme, email tekrarı kontrolü
@@ -30,14 +45,13 @@ func RegisterUser() gin.HandlerFunc {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		var user models.User
-
-		// 1. Input doğrulama (binding tag'leri çalışır)
-		if err := c.ShouldBindJSON(&user); err != nil {
+		var input registerRequest
+		if err := c.ShouldBindJSON(&input); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Geçersiz veri: " + err.Error()})
 			return
 		}
 
+		user := input.user()
 		userCollection := config.GetCollection(config.DB, "users")
 
 		// 2. Kullanıcı adı / email tekrarı kontrolü (tek seferde tüm hataları dön)

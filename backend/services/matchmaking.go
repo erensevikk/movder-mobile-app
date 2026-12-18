@@ -15,6 +15,8 @@ import (
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 // MatchRequest — Eşleşme kuyruğuna gönderilen mesaj
@@ -458,7 +460,9 @@ func GetTotalQueueCount() (int, error) {
 func AcceptMatchAndGetRoom(userId, roomID, targetUserId string) (map[string]interface{}, error) {
 	// Kabul işareti koy
 	acceptKey := fmt.Sprintf("accept:%s:%s", roomID, userId)
-	config.RedisClient.Set(ctx, acceptKey, "1", 10*time.Minute)
+	if err := config.RedisClient.Set(ctx, acceptKey, "1", 10*time.Minute).Err(); err != nil {
+		return nil, err
+	}
 
 	// Karşı tarafın kabulünü kontrol et
 	targetAcceptKey := fmt.Sprintf("accept:%s:%s", roomID, targetUserId)
@@ -543,38 +547,22 @@ func getOrCreateChatRoom(ctx context.Context, userId, targetUserId, fallbackRoom
 
 	var existing struct {
 		RoomID string `bson:"roomId"`
+		Status string `bson:"status"`
 	}
 	err := col.FindOne(ctx, filter).Decode(&existing)
+	if err != nil && err != mongo.ErrNoDocuments {
+		return "", err
+	}
 	if err == nil && existing.RoomID != "" {
-		// Mevcut odanın durumunu kontrol et
-		var existingRoomMeta struct {
-			RoomID    string `bson:"roomId"`
-			User1ID   string `bson:"user1Id"`
-			User2ID   string `bson:"user2Id"`
-			MovieName string `bson:"movieName"`
-			PosterURL string `bson:"posterUrl"`
-			Status    string `bson:"status"`
+		if existing.Status == "unmatched" {
+			_, err = col.UpdateOne(ctx, bson.M{"roomId": existing.RoomID, "status": "unmatched"}, bson.M{
+				"$set":   bson.M{"status": "matched", "updatedAt": time.Now()},
+				"$unset": bson.M{"unmatchedBy": "", "unmatchedAt": ""},
+			})
+			if err != nil {
+				return "", err
+			}
 		}
-		if errMeta := col.FindOne(ctx, bson.M{"roomId": existing.RoomID}).Decode(&existingRoomMeta); errMeta != nil {
-			log.Printf("🔎 getOrCreateChatRoom existing room meta read failed roomId=%s err=%v", existing.RoomID, errMeta)
-		}
-
-		// Unmatched durumu resetle
-		if existingRoomMeta.Status == "unmatched" {
-			col.UpdateOne(ctx,
-				bson.M{"roomId": existing.RoomID},
-				bson.M{
-					"$set": bson.M{
-						"status":    "matched",
-						"updatedAt": time.Now(),
-					},
-					"$unset": bson.M{
-						"unmatchedBy": "",
-						"unmatchedAt": "",
-					},
-				})
-		}
-
 		return existing.RoomID, nil
 	}
 
@@ -589,14 +577,25 @@ func getOrCreateChatRoom(ctx context.Context, userId, targetUserId, fallbackRoom
 		}
 	}
 
-	col.InsertOne(ctx, bson.M{
-		"roomId":    fallbackRoomID,
-		"user1Id":   userId,
-		"user2Id":   targetUserId,
-		"movieName": movieName,
-		"posterUrl": posterUrl,
-		"createdAt": time.Now(),
-	})
+	// Aynı kabulü ters kullanıcı sırasıyla tamamlayan iki istek aynı odayı bulur.
+	filter["roomId"] = fallbackRoomID
+	result, err := col.UpdateOne(ctx, filter, bson.M{"$setOnInsert": bson.M{
+		"user1Id": userId, "user2Id": targetUserId, "movieName": movieName,
+		"posterUrl": posterUrl, "createdAt": time.Now(),
+	}}, options.Update().SetUpsert(true))
+	if mongo.IsDuplicateKeyError(err) {
+		// Yalnız aynı oda ve kullanıcı çifti gerçekten yazılmışsa başarı say.
+		if lookupErr := col.FindOne(ctx, filter).Err(); lookupErr == nil {
+			return fallbackRoomID, nil
+		}
+	}
+	created, err := roomCreated(result, err)
+	if err != nil {
+		return "", err
+	}
+	if !created {
+		return fallbackRoomID, nil
+	}
 
 	// Eşleşme geçmişini MongoDB'ye kaydet
 	userCol := config.GetCollection(config.DB, "users")
@@ -707,4 +706,18 @@ func GetMatchPoolSize(tmdbID int) int {
 		return candidatePool.GetPoolSize(tmdbID)
 	}
 	return 0
+}
+
+// Geçmiş ve bildirimler yalnız odayı ekleyen isteğe aittir.
+func roomCreated(result *mongo.UpdateResult, err error) (bool, error) {
+	if err != nil {
+		return false, err
+	}
+	if result != nil && result.UpsertedCount == 1 {
+		return true, nil
+	}
+	if result != nil && result.MatchedCount == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("sohbet odası oluşturulamadı")
 }

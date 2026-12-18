@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"go.mongodb.org/mongo-driver/mongo"
 	"sync"
 	"testing"
 )
@@ -53,5 +54,34 @@ func TestConcurrentCandidateClaim(t *testing.T) {
 	won, err := claimCandidate(member, func(string) (int64, error) { return 1, errors.New("Redis") })
 	if won || err == nil {
 		t.Fatal("Redis hatası eşleşme üretmemeli")
+	}
+}
+
+func TestRoomCreationOnce(t *testing.T) {
+	results := make(chan bool, 3)
+	for _, r := range []mongo.UpdateResult{{UpsertedCount: 1}, {MatchedCount: 1}, {MatchedCount: 1}} {
+		go func() {
+			created, err := roomCreated(&r, nil)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- created
+		}()
+	}
+	writers := 0
+	for range 3 {
+		if <-results {
+			writers++
+		}
+	}
+	if writers != 1 {
+		t.Fatal(writers)
+	}
+	failure := errors.New("MongoDB")
+	if created, err := roomCreated(nil, failure); created || err != failure {
+		t.Fatal(created, err)
+	}
+	if created, err := roomCreated(&mongo.UpdateResult{}, nil); created || err == nil {
+		t.Fatal(created, err)
 	}
 }

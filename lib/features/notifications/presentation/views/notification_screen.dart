@@ -12,7 +12,9 @@ import '../../data/models/notification_item_model.dart';
 import '../view_models/notifications_view_model.dart';
 
 class NotificationScreen extends StatefulWidget {
-  const NotificationScreen({super.key});
+  const NotificationScreen({super.key, this.visible = true});
+
+  final bool visible;
 
   @override
   State<NotificationScreen> createState() => _NotificationScreenState();
@@ -23,7 +25,16 @@ class _NotificationScreenState extends State<NotificationScreen>
         ViewModelBindingMixin<NotificationScreen, NotificationsViewModel>,
         ViewEffectListenerMixin<NotificationScreen, NotificationsViewModel> {
   @override
-  NotificationsViewModel createViewModel() => NotificationsViewModel();
+  NotificationsViewModel createViewModel() =>
+      NotificationsViewModel(visible: widget.visible);
+
+  @override
+  void didUpdateWidget(NotificationScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.visible != widget.visible) {
+      viewModel.setVisible(widget.visible);
+    }
+  }
 
   @override
   Widget buildWithViewModel(BuildContext context, NotificationsViewModel vm) {

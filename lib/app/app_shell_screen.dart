@@ -84,7 +84,7 @@ class _MainNavigatorScreenState extends State<MainNavigatorScreen>
         const HomeRadarScreen(),
         MatchScreen(key: _matchKey),
         const ChatListScreen(),
-        const NotificationScreen(),
+        NotificationScreen(visible: vm.currentIndex == 3),
         ProfileScreen(key: _profileKey),
       ];
 

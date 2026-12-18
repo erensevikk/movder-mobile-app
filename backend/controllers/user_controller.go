@@ -568,7 +568,7 @@ func notifyUnmatch(u1, u2 string) {
 	// Chatroom'u "unmatched" olarak işaretle
 	ctx := context.Background()
 	roomsCol := config.GetCollection(config.DB, "chatrooms")
-	roomsCol.UpdateMany(ctx,
+	_, err := roomsCol.UpdateMany(ctx,
 		bson.M{"$or": bson.A{
 			bson.M{"user1Id": u1, "user2Id": u2},
 			bson.M{"user1Id": u2, "user2Id": u1},
@@ -580,24 +580,32 @@ func notifyUnmatch(u1, u2 string) {
 		}},
 	)
 
-	// Oda ID'sini genelde küçük olan ID - büyük olan ID şeklinde kurduğumuzu varsayarak buluruz
-	var roomID string
-	if u1 < u2 {
-		roomID = u1 + "_" + u2
-	} else {
-		roomID = u2 + "_" + u1
+	if err != nil {
+		log.Printf("Oda durumu değiştirilemedi: %v", err)
+		return
 	}
+	roomID, err := findChatRoomIDBetweenUsers(ctx, u1, u2)
+	if err != nil {
+		if err != mongo.ErrNoDocuments {
+			log.Printf("İptal edilen oda bulunamadı: %v", err)
+		}
+		return
+	}
+	event, key := unmatchEvent(roomID, u1)
+	if key == "" {
+		return
+	}
+	broadcastToRoom(event.RoomID, event)
+	if err := config.RedisClient.Del(ctx, key).Err(); err != nil {
+		log.Printf("Oda önbelleği silinemedi: %v", err)
+	}
+}
 
-	broadcastToRoom(roomID, ChatMessage{
-		Type:      "unmatch",
-		SenderID:  u1,
-		Content:   "Eşleşme iptal edildi",
-		Timestamp: time.Now().Unix(),
-		RoomID:    roomID,
-	})
-
-	// Odadaki katılımcıları boşalt / Redis'ten odayı silebiliriz
-	config.RedisClient.Del(ctx, "chatroom:"+roomID)
+func unmatchEvent(roomID, sender string) (ChatMessage, string) {
+	if roomID == "" {
+		return ChatMessage{}, ""
+	}
+	return ChatMessage{Type: "unmatch", SenderID: sender, Content: "Eşleşme iptal edildi", Timestamp: time.Now().Unix(), RoomID: roomID}, "chatroom:" + roomID
 }
 
 // UpdateProfile — Kullanıcının profil bilgilerini (açıklama) ve profil fotoğrafını günceller

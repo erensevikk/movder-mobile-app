@@ -13,7 +13,7 @@ class Debouncer {
     });
   }
 
-  void dispose() {
-    _timer?.cancel();
-  }
+  void cancel() => _timer?.cancel();
+
+  void dispose() => cancel();
 }

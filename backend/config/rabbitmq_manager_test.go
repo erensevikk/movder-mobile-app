@@ -1,6 +1,8 @@
 package config
 
 import (
+	"context"
+	amqp "github.com/rabbitmq/amqp091-go"
 	"testing"
 	"time"
 )
@@ -24,5 +26,29 @@ func TestRabbitUnavailable(t *testing.T) {
 	}
 	if _, err := m.GetConsumeChannel("csv"); err == nil {
 		t.Fatal("Bağlantısız tüketici başlatıldı")
+	}
+}
+
+func TestConfirmationSequence(t *testing.T) {
+	ch := make(chan amqp.Confirmation, 3)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	ch <- amqp.Confirmation{DeliveryTag: 1, Ack: true}
+	ch <- amqp.Confirmation{DeliveryTag: 2, Ack: false}
+	ch <- amqp.Confirmation{DeliveryTag: 3, Ack: true}
+	if waitConfirm(ctx, ch, 2) == nil {
+		t.Fatal("Eski ACK yeni NACK sonucunu ezdi")
+	}
+	if err := waitConfirm(ctx, ch, 3); err != nil {
+		t.Fatal(err)
+	}
+	expired, stop := context.WithTimeout(ctx, 0)
+	defer stop()
+	if waitConfirm(expired, ch, 4) != context.DeadlineExceeded {
+		t.Fatal("Zaman aşımı bekleniyordu")
+	}
+	close(ch)
+	if waitConfirm(ctx, ch, 5) != amqp.ErrClosed {
+		t.Fatal("Kapanış başarı sayıldı")
 	}
 }

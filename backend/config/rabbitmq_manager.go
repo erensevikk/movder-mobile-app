@@ -46,6 +46,8 @@ type RabbitMQManager struct {
 	config          RabbitMQConfig
 	conn            *amqp.Connection
 	publishChannel  *amqp.Channel
+	publishMu       sync.Mutex
+	confirms        <-chan amqp.Confirmation
 	consumeChannels map[string]*amqp.Channel
 	mu              sync.RWMutex
 	isConnected     bool
@@ -157,7 +159,8 @@ func (m *RabbitMQManager) setupPublishChannel() error {
 
 	// Publisher confirms etkinleştir
 	if err := ch.Confirm(false); err != nil {
-		log.Printf("⚠️ Publisher confirm etkinleştirilemedi: %v", err)
+		_ = ch.Close()
+		return fmt.Errorf("publisher confirm: %w", err)
 	}
 
 	// QoS ayarla (prefetch)
@@ -165,6 +168,7 @@ func (m *RabbitMQManager) setupPublishChannel() error {
 		log.Printf("⚠️ QoS ayarlanamadı: %v", err)
 	}
 
+	m.confirms = ch.NotifyPublish(make(chan amqp.Confirmation, 1))
 	m.publishChannel = ch
 	log.Println("✅ Publish channel oluşturuldu")
 
@@ -287,18 +291,11 @@ func (m *RabbitMQManager) CloseConsumeChannel(consumerID string) {
 
 // Publish mesaj publish eder
 func (m *RabbitMQManager) Publish(exchange, routingKey string, body []byte, options ...PublishOption) error {
-	ch, err := m.GetPublishChannel()
-	if err != nil {
-		return err
-	}
 
 	opts := &PublishOptions{}
 	for _, opt := range options {
 		opt(opts)
 	}
-
-	ctx, cancel := context.WithTimeout(m.ctx, m.config.PublishTimeout)
-	defer cancel()
 
 	// Headers'a DLX bilgisi ekle
 	headers := amqp.Table{}
@@ -309,80 +306,23 @@ func (m *RabbitMQManager) Publish(exchange, routingKey string, body []byte, opti
 	}
 	headers["x-retry-count"] = 0
 
-	err = ch.PublishWithContext(ctx,
-		exchange,
-		routingKey,
-		false, // mandatory
-		false, // immediate
-		amqp.Publishing{
-			ContentType:  "application/json",
-			Body:         body,
-			DeliveryMode: amqp.Persistent,
-			Headers:      headers,
-			MessageId:    opts.MessageID,
-			Timestamp:    time.Now(),
-		},
-	)
-
-	if err != nil {
-		return fmt.Errorf("mesaj publish edilemedi: %w", err)
-	}
-
-	// Publisher confirm bekle
-	confirm := ch.NotifyPublish(make(chan amqp.Confirmation, 1))
-	select {
-	case c := <-confirm:
-		if !c.Ack {
-			return fmt.Errorf("mesaj nakledilmedi (NACK)")
-		}
-	case <-time.After(m.config.PublishTimeout):
-		return fmt.Errorf("confirm timeout")
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-
-	return nil
+	return m.publishConfirmed(exchange, routingKey, amqp.Publishing{
+		ContentType:  "application/json",
+		Body:         body,
+		DeliveryMode: amqp.Persistent,
+		Headers:      headers,
+		MessageId:    opts.MessageID,
+		Timestamp:    time.Now()})
 }
 
 // PublishWithConfirm publisher confirm ile publish eder
 func (m *RabbitMQManager) PublishWithConfirm(exchange, routingKey string, body []byte) error {
-	ch, err := m.GetPublishChannel()
-	if err != nil {
-		return err
-	}
 
-	ctx, cancel := context.WithTimeout(m.ctx, m.config.PublishTimeout)
-	defer cancel()
-
-	err = ch.PublishWithContext(ctx,
-		exchange,
-		routingKey,
-		false,
-		false,
-		amqp.Publishing{
-			ContentType:   "application/json",
-			Body:          body,
-			DeliveryMode:  amqp.Persistent,
-			CorrelationId: fmt.Sprintf("%d", time.Now().UnixNano()),
-		},
-	)
-
-	if err != nil {
-		return fmt.Errorf("mesaj publish edilemedi: %w", err)
-	}
-
-	// Confirm bekle
-	confirm := ch.NotifyPublish(make(chan amqp.Confirmation, 1))
-	select {
-	case c := <-confirm:
-		if !c.Ack {
-			return fmt.Errorf("mesaj NACK edildi")
-		}
-	case <-time.After(m.config.PublishTimeout):
-		return fmt.Errorf("confirm timeout")
-	}
-
-	return nil
+	return m.publishConfirmed(exchange, routingKey, amqp.Publishing{
+		ContentType:   "application/json",
+		Body:          body,
+		DeliveryMode:  amqp.Persistent,
+		CorrelationId: fmt.Sprintf("%d", time.Now().UnixNano())})
 }
 
 // DeclareQueue kuyruk declare eder
@@ -601,7 +541,6 @@ func declareCSVImportQueue(ch *amqp.Channel) (amqp.Queue, error) {
 	return ch.QueueDeclare("csv_import_queue", true, false, false, false, args)
 }
 
-
 // WithMessageID mesaj ID'si ekler
 func WithMessageID(id string) PublishOption {
 	return func(o *PublishOptions) {
@@ -639,4 +578,60 @@ func EnsureMatchQueue(tmdbID int) error {
 
 	_, err := RabbitMQManagerInstance.DeclareMatchQueue(tmdbID)
 	return err
+}
+
+// Kanal başına tek dinleyici ve aynı anda tek bekleyen yayın.
+func (m *RabbitMQManager) publishConfirmed(exchange, key string, msg amqp.Publishing) error {
+	m.publishMu.Lock()
+	defer m.publishMu.Unlock()
+	ch, err := m.GetPublishChannel()
+	if err != nil {
+		return err
+	}
+	m.mu.RLock()
+	confirms := m.confirms
+	current := ch == m.publishChannel
+	m.mu.RUnlock()
+	if !current {
+		return amqp.ErrClosed
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, m.config.PublishTimeout)
+	defer cancel()
+	tag := ch.GetNextPublishSeqNo()
+	if err := ch.PublishWithContext(ctx, exchange, key, false, false, msg); err != nil {
+		return fmt.Errorf("yayın başarısız: %w", err)
+	}
+	err = waitConfirm(ctx, confirms, tag)
+	if ctx.Err() != nil {
+		// Geç ACK için tamponda yer kalsın. Aynı kanala ikinci yayın gönderme.
+		m.mu.Lock()
+		if m.publishChannel == ch {
+			m.publishChannel = nil
+			m.confirms = nil
+		}
+		m.mu.Unlock()
+		go ch.Close()
+	}
+	return err
+}
+
+func waitConfirm(ctx context.Context, confirms <-chan amqp.Confirmation, tag uint64) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case result, ok := <-confirms:
+			if !ok {
+				return amqp.ErrClosed
+			}
+			// Zaman aşımına uğrayan önceki yayının geç gelen onayı.
+			if result.DeliveryTag < tag {
+				continue
+			}
+			if result.DeliveryTag != tag || !result.Ack {
+				return fmt.Errorf("yayın onaylanmadı: %d", tag)
+			}
+			return nil
+		}
+	}
 }

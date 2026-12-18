@@ -155,126 +155,91 @@ func (p *CandidatePool) RemoveCandidate(tmdbID int, userID string) {
 	}
 }
 
-// FindMatch aday bulur ve eşleştirir
+// Tek bir tam üyeyi silen istek eşleşmeyi tamamlayabilir.
+func claimCandidate(member string, remove func(string) (int64, error)) (bool, error) {
+	n, err := remove(member)
+	return err == nil && n == 1, err
+}
+
+// FindMatch üyeliği Redis'ten doğrular, güncel yerel kayıtları yeniden çözmez.
 func (p *CandidatePool) FindMatch(tmdbID int, req MatchRequest, myUser *UserInfo) (*MatchResult, error) {
 	p.mu.RLock()
-	pool, ok := p.activePools[tmdbID]
+	pool := p.activePools[tmdbID]
 	p.mu.RUnlock()
-
-	if !ok {
-		return nil, nil
+	redisKey := fmt.Sprintf("match_candidates:%d", tmdbID)
+	members, err := config.RedisClient.ZRange(ctx, redisKey, 0, -1).Result()
+	if err != nil {
+		return nil, err
 	}
-
-	ctx := context.Background()
 	userCol := config.GetCollection(config.DB, "users")
 	myObjID, _ := primitive.ObjectIDFromHex(req.UserID)
-
-	var matchedReq *MatchRequest
 	threshold := time.Now().Add(-2 * time.Minute).Unix()
-
-	// Redis'ten adayları al (sıralı - en eski önce)
-	redisKey := fmt.Sprintf("match_candidates:%d", tmdbID)
-	candidates, err := config.RedisClient.ZRange(ctx, redisKey, 0, -1).Result()
-	if err != nil && err != redis.Nil {
-		log.Printf("⚠️ Redis aday okuma hatası: %v", err)
-	}
-
-	// Önce in-memory havuzunu kontrol et
-	pool.Range(func(key, value interface{}) bool {
-		candidateID := key.(string)
-		candidate := value.(MatchRequest)
-
-		// Kendim değilim?
-		if candidateID == req.UserID || candidate.Timestamp < threshold {
-			return true
+	var matchedReq *MatchRequest
+	for _, member := range members {
+		id, data, ok := strings.Cut(member, ":")
+		if !ok || id == req.UserID || id == "" {
+			continue
 		}
-
-		// İptal edilmiş mi?
-		cancelKey := fmt.Sprintf("match_cancelled:%s:%d", candidateID, tmdbID)
-		if val, _ := config.RedisClient.Get(ctx, cancelKey).Result(); val == "1" {
-			return true
+		var candidate MatchRequest
+		if pool != nil {
+			if cached, found := pool.Load(id); found {
+				candidate = cached.(MatchRequest)
+			}
 		}
-
-		// Engellenmiş mi?
-		targetID, _ := primitive.ObjectIDFromHex(candidateID)
-		blockedCount, _ := userCol.CountDocuments(ctx, bson.M{
-			"$or": bson.A{
-				bson.M{"_id": myObjID, "blocked_users": targetID},
-				bson.M{"_id": targetID, "blocked_users": myObjID},
-			},
-		})
-		if blockedCount > 0 {
-			return true
+		if candidate.UserID == "" || candidateMember(candidate) != member {
+			candidate = MatchRequest{}
+			if json.Unmarshal([]byte(data), &candidate) != nil || candidate.UserID != id {
+				continue
+			}
 		}
-
-		// Şehir filtresi
+		if candidate.Timestamp < threshold {
+			continue
+		}
 		if req.LocalOnly || candidate.LocalOnly {
-			myCity := strings.TrimSpace(strings.ToLower(myUser.City))
-			targetCity := strings.TrimSpace(strings.ToLower(candidate.City))
-			if myCity == "" || targetCity == "" || myCity != targetCity {
-				return true
+			city := strings.TrimSpace(myUser.City)
+			if city == "" || !strings.EqualFold(city, strings.TrimSpace(candidate.City)) {
+				continue
 			}
 		}
+		cancelKey := fmt.Sprintf("match_cancelled:%s:%d", id, tmdbID)
+		if val, err := config.RedisClient.Get(ctx, cancelKey).Result(); val == "1" || (err != nil && err != redis.Nil) {
+			continue
+		}
+		targetID, _ := primitive.ObjectIDFromHex(id)
+		count, err := userCol.CountDocuments(ctx, bson.M{"$or": bson.A{
+			bson.M{"_id": myObjID, "blocked_users": targetID},
+			bson.M{"_id": targetID, "blocked_users": myObjID},
+		}})
+		if err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			continue
+		}
 
-		// UnmatchedPrior / Olasılık kontrolleri kaldırıldı, doğrudan eşleş
-
-		// Eşleşme bulundu!
+		// Aday aynı anda arayan rolünde de olabilir. Kendi arama kilidini paylaş.
+		key := fmt.Sprintf("match_lock:%s:%d", id, tmdbID)
+		locked, err := config.RedisClient.SetNX(ctx, key, time.Now().Unix(), 30*time.Second).Result()
+		if err != nil {
+			return nil, err
+		}
+		if !locked {
+			continue
+		}
+		won, err := claimCandidate(member, func(value string) (int64, error) {
+			return config.RedisClient.ZRem(ctx, redisKey, value).Result()
+		})
+		if !won {
+			config.RedisClient.Del(ctx, key)
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
+		defer config.RedisClient.Del(ctx, key)
 		matchedReq = &candidate
-		return false // Döngüyü sonlandır
-	})
-
-	if matchedReq == nil && len(candidates) > 0 {
-		// Redis'ten bulunan adayları dene
-		for _, candidateStr := range candidates {
-			// Format: "userID:jsonData"
-			idx := strings.Index(candidateStr, ":")
-			if idx == -1 {
-				continue
-			}
-			candidateID := candidateStr[:idx]
-			candidateData := candidateStr[idx+1:]
-
-			if candidateID == req.UserID {
-				continue
-			}
-
-			var candidate MatchRequest
-			if err := json.Unmarshal([]byte(candidateData), &candidate); err != nil || candidate.UserID != candidateID || candidate.Timestamp < threshold {
-				continue
-			}
-
-			// Aynı kontroller
-			cancelKey := fmt.Sprintf("match_cancelled:%s:%d", candidateID, tmdbID)
-			if val, _ := config.RedisClient.Get(ctx, cancelKey).Result(); val == "1" {
-				continue
-			}
-
-			targetID, _ := primitive.ObjectIDFromHex(candidateID)
-			blockedCount, _ := userCol.CountDocuments(ctx, bson.M{
-				"$or": bson.A{
-					bson.M{"_id": myObjID, "blocked_users": targetID},
-					bson.M{"_id": targetID, "blocked_users": myObjID},
-				},
-			})
-			if blockedCount > 0 {
-				continue
-			}
-
-			if req.LocalOnly || candidate.LocalOnly {
-				myCity := strings.TrimSpace(strings.ToLower(myUser.City))
-				targetCity := strings.TrimSpace(strings.ToLower(candidate.City))
-				if myCity == "" || targetCity == "" || myCity != targetCity {
-					continue
-				}
-			}
-
-			// UnmatchedPrior / Olasılık kontrolleri kaldırıldı, doğrudan eşleş
-
-			matchedReq = &candidate
-			break
-		}
+		break
 	}
-
 	if matchedReq == nil {
 		return nil, nil
 	}
@@ -374,7 +339,7 @@ func CheckForMatch(userId string, tmdbID int, localOnly bool) (*MatchResult, err
 	lockKey := fmt.Sprintf("match_lock:%s:%d", userId, tmdbID)
 	ok, err := config.RedisClient.SetNX(ctx, lockKey, time.Now().Unix(), 30*time.Second).Result()
 	if err != nil {
-		log.Printf("⚠️ match lock set error userId=%s tmdbId=%d err=%v", userId, tmdbID, err)
+		return nil, err
 	} else if !ok {
 		log.Printf("🔁 match already in progress userId=%s tmdbId=%d", userId, tmdbID)
 		return nil, nil
@@ -439,9 +404,7 @@ func CheckForMatch(userId string, tmdbID int, localOnly bool) (*MatchResult, err
 		result, err := candidatePool.FindMatch(tmdbID, req, &myUser)
 		if err != nil {
 			log.Printf("⚠️ Eşleşme hatası: %v", err)
-			// Fallback: RabbitMQ kuyruğuna ekle
-			_ = PublishMatchRequest(req)
-			return nil, nil
+			return nil, err
 		}
 		if result != nil {
 			// Aktif listeden kaldır

@@ -106,10 +106,9 @@ func TestParseZipPayload_MaxCSVFileCount(t *testing.T) {
 }
 
 func TestMatchTMDBMovie_ConfidenceClassification(t *testing.T) {
-	orig := searchMoviesFn
-	defer func() { searchMoviesFn = orig }()
-
-	searchMoviesFn = func(query string) (*services.TMDBSearchResponse, error) {
+	years := map[int]bool{}
+	search := func(query string, year int) (*services.TMDBSearchResponse, error) {
+		years[year] = true
 		switch {
 		case strings.Contains(strings.ToLower(query), "inception"):
 			return &services.TMDBSearchResponse{Results: []services.TMDBMovie{{
@@ -127,13 +126,16 @@ func TestMatchTMDBMovie_ConfidenceClassification(t *testing.T) {
 	}
 
 	exact := parsedListItem{Name: "Inception", Year: 2010}
-	MatchTMDBMoviePublic(&exact)
+	matchTMDBMovie(&exact, search)
 	if exact.Confidence != "exact" || exact.TmdbID == 0 {
 		t.Fatalf("expected exact match, got confidence=%s tmdb=%d", exact.Confidence, exact.TmdbID)
 	}
 
 	unresolved := parsedListItem{Name: "Totally Different", Year: 2025}
-	MatchTMDBMoviePublic(&unresolved)
+	matchTMDBMovie(&unresolved, search)
+	if !years[2010] || !years[2025] || !years[0] {
+		t.Fatal(years)
+	}
 	if unresolved.Confidence != "unresolved" || unresolved.TmdbID != 0 {
 		t.Fatalf("expected unresolved, got confidence=%s tmdb=%d", unresolved.Confidence, unresolved.TmdbID)
 	}

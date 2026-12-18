@@ -89,7 +89,7 @@ type previewConflictCandidate struct {
 	IncomingItemCount int    `json:"incomingItemCount"`
 }
 
-var searchMoviesFn = services.SearchMovies
+type movieSearch func(string, int) (*services.TMDBSearchResponse, error)
 
 var (
 	importPreviewStore   = map[string]importPreviewData{}
@@ -1105,13 +1105,22 @@ func parseSingleCSVPayload(payload []byte, filename string) (parsedList, []strin
 }
 
 func MatchTMDBMoviePublic(item *parsedListItem) {
+	matchTMDBMovie(item, func(query string, year int) (*services.TMDBSearchResponse, error) {
+		if year > 0 {
+			return services.SearchMoviesWithYear(query, year)
+		}
+		return services.SearchMovies(query)
+	})
+}
+
+func matchTMDBMovie(item *parsedListItem, search movieSearch) {
 	if item == nil {
 		return
 	}
 
 	log.Printf("[DEBUG-TMDB] Eslestirme basliyor: name=%q year=%d url=%q", item.Name, item.Year, item.URL)
 
-	source, picked, score := findBestTMDBCandidate(item)
+	source, picked, score := findBestTMDBCandidate(item, search)
 	if picked == nil {
 		log.Printf("[DEBUG-TMDB]   -> SONUC YOK (TMDB sonucu bulunamadi)")
 		item.Confidence = "unresolved"
@@ -1146,7 +1155,7 @@ func MatchTMDBMoviePublic(item *parsedListItem) {
 	log.Printf("[DEBUG-TMDB]   -> ESLESME OK: tmdbID=%d movieName=%q confidence=%s", item.TmdbID, item.MovieName, item.Confidence)
 }
 
-func findBestTMDBCandidate(item *parsedListItem) (string, *services.TMDBMovie, int) {
+func findBestTMDBCandidate(item *parsedListItem, search movieSearch) (string, *services.TMDBMovie, int) {
 	type querySpec struct {
 		source string
 		query  string
@@ -1175,15 +1184,7 @@ func findBestTMDBCandidate(item *parsedListItem) (string, *services.TMDBMovie, i
 
 	for _, q := range queries {
 		log.Printf("[DEBUG-TMDB]   query: source=%s q=%q year=%d", q.source, q.query, q.year)
-		var (
-			res *services.TMDBSearchResponse
-			err error
-		)
-		if q.year > 0 {
-			res, err = services.SearchMoviesWithYear(q.query, q.year)
-		} else {
-			res, err = searchMoviesFn(q.query)
-		}
+		res, err := search(q.query, q.year)
 		if err != nil {
 			log.Printf("[DEBUG-TMDB]   -> HATA: %v", err)
 			continue

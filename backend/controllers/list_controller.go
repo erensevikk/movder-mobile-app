@@ -784,7 +784,7 @@ func StartLetterboxdImport() gin.HandlerFunc {
 
 		jobIDHex := res.InsertedID.(primitive.ObjectID).Hex()
 
-		// RabbitMQ'ya At
+		publishErr := errors.New("RabbitMQ yöneticisi yok")
 		if config.RabbitMQManagerInstance != nil {
 			type CSVImportMessage struct {
 				JobID             string   `json:"jobId"`
@@ -798,15 +798,20 @@ func StartLetterboxdImport() gin.HandlerFunc {
 				Strategy:          strategy,
 				SelectedListNames: selectedListNames,
 			})
-			_ = config.RabbitMQManagerInstance.Publish("", "csv_import_queue", msgData)
-		} else {
-			// RabbitMQ Yoksa Logla veya Hata ver
-			log.Println("⚠️ RabbitMQ çalışmıyor, CSV worker kullanılamaz!")
-			errorResponse(c, http.StatusInternalServerError, "QUEUE_ERROR", "Sistem arka plan görevini sıraya alamadı.", nil)
+			publishErr = config.RabbitMQManagerInstance.Publish("", "csv_import_queue", msgData)
+		}
+		status, update := importPublishResult(publishErr, time.Now())
+		if publishErr != nil {
+			log.Printf("CSV kuyruğuna gönderilemedi job=%s: %v", jobIDHex, publishErr)
+			failCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if _, err := importJobsColl.UpdateOne(failCtx, bson.M{"_id": res.InsertedID, "status": "pending"}, update); err != nil {
+				log.Printf("CSV işi başarısız olarak işaretlenemedi job=%s: %v", jobIDHex, err)
+			}
+			errorResponse(c, status, "QUEUE_ERROR", "Sistem arka plan görevini sıraya alamadı.", nil)
 			return
 		}
-
-		c.JSON(http.StatusAccepted, gin.H{
+		c.JSON(status, gin.H{
 			"message": "İçe aktarım sıraya alındı, işlem arka planda yapılıyor.",
 			"jobId":   jobIDHex,
 		})
@@ -1455,4 +1460,11 @@ func GetImportProgress() gin.HandlerFunc {
 			"updatedAt":      job.UpdatedAt,
 		})
 	}
+}
+
+func importPublishResult(err error, now time.Time) (int, bson.M) {
+	if err == nil {
+		return http.StatusAccepted, nil
+	}
+	return http.StatusServiceUnavailable, bson.M{"$set": bson.M{"status": "failed", "updatedAt": now}}
 }

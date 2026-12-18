@@ -182,6 +182,14 @@ func GetMyLists() gin.HandlerFunc {
 	}
 }
 
+func visibleListsFilter(owner string, isOwner bool) bson.M {
+	filter := bson.M{"userId": owner}
+	if !isOwner {
+		filter["isPublic"] = true
+	}
+	return filter
+}
+
 // GetUserLists — Belirli bir kullanıcının herkese açık listelerini (kategorilerini) getirir
 func GetUserLists() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -221,10 +229,7 @@ func GetUserLists() gin.HandlerFunc {
 			return
 		}
 
-		filter := bson.M{"userId": targetUserId}
-		if !isOwner && privacy.ProfileVisibility == "public" {
-			filter["isPublic"] = true
-		}
+		filter := visibleListsFilter(targetUserId, isOwner)
 
 		cursor, err := collection.Find(ctx, filter)
 		if err != nil {
@@ -343,7 +348,7 @@ func GetListItems() gin.HandlerFunc {
 			isFriend := containsObjectID(target.Friends, viewerID)
 			privacy := userPrivacySettings(target)
 			canSeeDetails := canViewerSeeProfileDetails(viewerID, targetID, isFriend, privacy)
-			if !canSeeDetails || (privacy.ProfileVisibility == "public" && !list.IsPublic) {
+			if !canSeeDetails || !list.IsPublic {
 				errorResponse(c, http.StatusForbidden, "LIST_FORBIDDEN", "Bu listeyi görme yetkiniz yok", nil)
 				return
 			}

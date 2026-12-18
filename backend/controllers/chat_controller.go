@@ -98,7 +98,7 @@ var upgrader = websocket.Upgrader{
 }
 
 // Aktif sohbet odaları: roomID -> userID -> user'a ait aktif websocket bağlantıları
-var chatRooms = make(map[string]map[string]map[*websocket.Conn]bool)
+var chatRooms = make(map[string]map[string]map[*chatConn]bool)
 var chatMu sync.RWMutex
 
 // ChatMessage — Sohbet mesajı yapısı
@@ -172,11 +172,12 @@ func HandleWebSocket() gin.HandlerFunc {
 		}
 
 		// 3. WebSocket'e yükselt
-		conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+		socket, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 		if err != nil {
 			log.Println("WebSocket yükseltme hatası:", err)
 			return
 		}
+		conn := &chatConn{Conn: socket}
 		defer conn.Close()
 
 		// 4. Odaya katıl
@@ -322,15 +323,15 @@ func validateWSToken(tokenStr string) (string, string, error) {
 	return userId, username, nil
 }
 
-func joinRoom(roomID, userId string, conn *websocket.Conn) bool {
+func joinRoom(roomID, userId string, conn *chatConn) bool {
 	chatMu.Lock()
 	defer chatMu.Unlock()
 
 	if chatRooms[roomID] == nil {
-		chatRooms[roomID] = make(map[string]map[*websocket.Conn]bool)
+		chatRooms[roomID] = make(map[string]map[*chatConn]bool)
 	}
 	if chatRooms[roomID][userId] == nil {
-		chatRooms[roomID][userId] = make(map[*websocket.Conn]bool)
+		chatRooms[roomID][userId] = make(map[*chatConn]bool)
 	}
 
 	// Aynı kullanıcı için bağlantı limiti kontrolü
@@ -344,7 +345,7 @@ func joinRoom(roomID, userId string, conn *websocket.Conn) bool {
 	return true
 }
 
-func leaveRoom(roomID, userId string, conn *websocket.Conn) {
+func leaveRoom(roomID, userId string, conn *chatConn) {
 	chatMu.Lock()
 	defer chatMu.Unlock()
 
@@ -380,7 +381,7 @@ func broadcastToRoom(roomID string, msg ChatMessage) {
 	}
 
 	// Kilidi uzun süre tutmamak için bağlantı snapshot'u al
-	conns := make([]*websocket.Conn, 0)
+	conns := make([]*chatConn, 0)
 	for _, userConns := range room {
 		for conn := range userConns {
 			conns = append(conns, conn)
@@ -390,9 +391,7 @@ func broadcastToRoom(roomID string, msg ChatMessage) {
 
 	msgJSON, _ := json.Marshal(msg)
 	for _, conn := range conns {
-		// Yavaş client'lar için write timeout uygula
-		_ = conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
-		if err := conn.WriteMessage(websocket.TextMessage, msgJSON); err != nil {
+		if err := conn.write(websocket.TextMessage, msgJSON); err != nil {
 			log.Printf("⚠️ broadcast write failed room=%s type=%s err=%v", roomID, msg.Type, err)
 			_ = conn.Close()
 		}
@@ -839,4 +838,18 @@ func HideChatRoom() gin.HandlerFunc {
 
 		c.JSON(http.StatusOK, gin.H{"message": "Sohbet gizlendi"})
 	}
+}
+
+type chatConn struct {
+	*websocket.Conn
+	writeMu sync.Mutex
+}
+
+func (c *chatConn) write(kind int, payload []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if err := c.SetWriteDeadline(time.Now().Add(wsWriteTimeout)); err != nil {
+		return err
+	}
+	return c.WriteMessage(kind, payload)
 }

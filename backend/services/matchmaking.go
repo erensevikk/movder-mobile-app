@@ -82,66 +82,77 @@ func (p *CandidatePool) cleanupLoop() {
 	}
 }
 
-// cleanup süresi dolmuş adayları temizler
-func (p *CandidatePool) cleanup() {
-	ctx := context.Background()
-	threshold := time.Now().Add(-2 * time.Minute).Unix()
+func candidateMember(req MatchRequest) string {
+	data, _ := json.Marshal(req)
+	return req.UserID + ":" + string(data)
+}
 
+func candidateMembers(members []string, userID string) []interface{} {
+	var matches []interface{}
+	for _, member := range members {
+		if strings.HasPrefix(member, userID+":") {
+			matches = append(matches, member)
+		}
+	}
+	return matches
+}
+
+// Önceki aramalardan kalmış farklı zaman damgalı üyeleri de kaldır.
+func removeCandidateMembers(key, userID string) error {
+	members, err := config.RedisClient.ZRange(ctx, key, 0, -1).Result()
+	if err != nil {
+		return err
+	}
+	if matches := candidateMembers(members, userID); len(matches) > 0 {
+		return config.RedisClient.ZRem(ctx, key, matches...).Err()
+	}
+	return nil
+}
+
+func (p *CandidatePool) cleanup() {
+	threshold := time.Now().Add(-2 * time.Minute).Unix()
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-
 	for tmdbID, pool := range p.activePools {
+		key := fmt.Sprintf("match_candidates:%d", tmdbID)
+		if err := config.RedisClient.ZRemRangeByScore(ctx, key, "-inf", "("+strconv.FormatInt(threshold, 10)).Err(); err != nil {
+			log.Printf("Aday temizliği başarısız: %v", err)
+		}
 		pool.Range(func(key, value interface{}) bool {
-			userID := key.(string)
-			req := value.(MatchRequest)
-
-			// Süresi dolmuş mu?
-			if req.Timestamp < threshold {
-				// Redis'ten da kaldır
-				redisKey := fmt.Sprintf("match_candidates:%d", tmdbID)
-				config.RedisClient.ZRem(ctx, redisKey, userID)
-				pool.Delete(userID)
-				log.Printf("🧹 Süresi dolmuş aday temizlendi: %s (tmdbID: %d)", userID, tmdbID)
+			if value.(MatchRequest).Timestamp < threshold {
+				pool.CompareAndDelete(key, value)
 			}
 			return true
 		})
 	}
 }
 
-// AddCandidate aday havuzuna ekler
-func (p *CandidatePool) AddCandidate(tmdbID int, req MatchRequest) {
+func (p *CandidatePool) AddCandidate(tmdbID int, req MatchRequest) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
-	if _, ok := p.activePools[tmdbID]; !ok {
+	key := fmt.Sprintf("match_candidates:%d", tmdbID)
+	if err := removeCandidateMembers(key, req.UserID); err != nil {
+		return err
+	}
+	if err := config.RedisClient.ZAdd(ctx, key, redis.Z{Score: float64(req.Timestamp), Member: candidateMember(req)}).Err(); err != nil {
+		return err
+	}
+	if p.activePools[tmdbID] == nil {
 		p.activePools[tmdbID] = &sync.Map{}
 	}
-
 	p.activePools[tmdbID].Store(req.UserID, req)
-
-	// Redis'e de ekle (yedekleme ve cross-node paylaşım için)
-	redisKey := fmt.Sprintf("match_candidates:%d", tmdbID)
-	data, _ := json.Marshal(req)
-	config.RedisClient.ZAdd(ctx, redisKey, redis.Z{
-		Score:  float64(req.Timestamp),
-		Member: req.UserID + ":" + string(data),
-	})
-	// 2 dakika sonra otomatik silinsin
-	config.RedisClient.Expire(ctx, redisKey, 2*time.Minute)
+	return config.RedisClient.Expire(ctx, key, 2*time.Minute).Err()
 }
 
-// RemoveCandidate aday havuzundan kaldırır
 func (p *CandidatePool) RemoveCandidate(tmdbID int, userID string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
-	if pool, ok := p.activePools[tmdbID]; ok {
+	if pool := p.activePools[tmdbID]; pool != nil {
 		pool.Delete(userID)
 	}
-
-	// Redis'ten de kaldır
-	redisKey := fmt.Sprintf("match_candidates:%d", tmdbID)
-	config.RedisClient.ZRem(ctx, redisKey, userID)
+	if err := removeCandidateMembers(fmt.Sprintf("match_candidates:%d", tmdbID), userID); err != nil {
+		log.Printf("Aday silinemedi: %v", err)
+	}
 }
 
 // FindMatch aday bulur ve eşleştirir
@@ -159,6 +170,7 @@ func (p *CandidatePool) FindMatch(tmdbID int, req MatchRequest, myUser *UserInfo
 	myObjID, _ := primitive.ObjectIDFromHex(req.UserID)
 
 	var matchedReq *MatchRequest
+	threshold := time.Now().Add(-2 * time.Minute).Unix()
 
 	// Redis'ten adayları al (sıralı - en eski önce)
 	redisKey := fmt.Sprintf("match_candidates:%d", tmdbID)
@@ -173,7 +185,7 @@ func (p *CandidatePool) FindMatch(tmdbID int, req MatchRequest, myUser *UserInfo
 		candidate := value.(MatchRequest)
 
 		// Kendim değilim?
-		if candidateID == req.UserID {
+		if candidateID == req.UserID || candidate.Timestamp < threshold {
 			return true
 		}
 
@@ -206,7 +218,6 @@ func (p *CandidatePool) FindMatch(tmdbID int, req MatchRequest, myUser *UserInfo
 
 		// UnmatchedPrior / Olasılık kontrolleri kaldırıldı, doğrudan eşleş
 
-
 		// Eşleşme bulundu!
 		matchedReq = &candidate
 		return false // Döngüyü sonlandır
@@ -228,7 +239,7 @@ func (p *CandidatePool) FindMatch(tmdbID int, req MatchRequest, myUser *UserInfo
 			}
 
 			var candidate MatchRequest
-			if err := json.Unmarshal([]byte(candidateData), &candidate); err != nil {
+			if err := json.Unmarshal([]byte(candidateData), &candidate); err != nil || candidate.UserID != candidateID || candidate.Timestamp < threshold {
 				continue
 			}
 
@@ -258,7 +269,6 @@ func (p *CandidatePool) FindMatch(tmdbID int, req MatchRequest, myUser *UserInfo
 			}
 
 			// UnmatchedPrior / Olasılık kontrolleri kaldırıldı, doğrudan eşleş
-
 
 			matchedReq = &candidate
 			break
@@ -349,7 +359,9 @@ func PublishMatchRequest(req MatchRequest) error {
 
 	// Aday havuzuna ekle
 	if candidatePool != nil {
-		candidatePool.AddCandidate(req.TmdbID, req)
+		if err := candidatePool.AddCandidate(req.TmdbID, req); err != nil {
+			return err
+		}
 	}
 
 	log.Printf("🔍 Eşleşme isteği havuza eklendi: %s → %s (tmdbID: %d)", req.Username, req.MovieName, req.TmdbID)
@@ -442,9 +454,7 @@ func CheckForMatch(userId string, tmdbID int, localOnly bool) (*MatchResult, err
 	}
 
 	// Eşleşme yok, kendini havuza ekle
-	PublishMatchRequest(req)
-
-	return nil, nil
+	return nil, PublishMatchRequest(req)
 }
 
 // CancelMatchRequest — Eşleşme aramasını iptal eder

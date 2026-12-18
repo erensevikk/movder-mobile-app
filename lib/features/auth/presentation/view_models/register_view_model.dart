@@ -1,12 +1,18 @@
 import 'package:flutter/material.dart';
 
 import '../../../../app/app_scope.dart';
+import '../../data/repositories/auth_repository.dart';
 import '../../../../app/app_shell_screen.dart';
 import '../../../../core/base/base_view_model.dart';
 import '../../../../core/base/view_effect.dart';
 import '../../../../core/utils/validators.dart';
 
 class RegisterViewModel extends BaseViewModel {
+  RegisterViewModel({AuthRepository? repository})
+      : _repository = repository ?? AppScope.instance.authRepository;
+
+  final AuthRepository _repository;
+
   static const int minimumAge = 16;
 
   String? usernameError;
@@ -70,7 +76,7 @@ class RegisterViewModel extends BaseViewModel {
     }
 
     final result = await guard(
-      () => AppScope.instance.authRepository.register(
+      () => _repository.register(
         username: username.trim(),
         email: email.trim(),
         password: password,

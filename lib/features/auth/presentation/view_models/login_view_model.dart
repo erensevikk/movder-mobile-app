@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../app/app_scope.dart';
+import '../../data/repositories/auth_repository.dart';
 import '../../../../app/app_shell_screen.dart';
 import '../../../../core/base/base_state.dart';
 import '../../../../core/base/base_view_model.dart';
@@ -9,6 +10,11 @@ import '../../../../core/utils/validators.dart';
 import '../views/register_screen.dart';
 
 class LoginViewModel extends BaseViewModel {
+  LoginViewModel({AuthRepository? repository})
+      : _repository = repository ?? AppScope.instance.authRepository;
+
+  final AuthRepository _repository;
+
   ViewStatus status = ViewStatus.content;
   String? identifierError;
   String? passwordError;
@@ -34,7 +40,7 @@ class LoginViewModel extends BaseViewModel {
     }
 
     final result = await guard(
-      () => AppScope.instance.authRepository.login(
+      () => _repository.login(
         identifier: trimmedIdentifier,
         password: password,
       ),

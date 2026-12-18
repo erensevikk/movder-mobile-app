@@ -50,7 +50,6 @@ type RabbitMQManager struct {
 	mu              sync.RWMutex
 	isConnected     bool
 	closeChan       chan *amqp.Error
-	notifyCloseChan chan *amqp.Error
 	wg              sync.WaitGroup
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -71,7 +70,6 @@ func NewRabbitMQManager(config ...RabbitMQConfig) *RabbitMQManager {
 		config:          cfg,
 		consumeChannels: make(map[string]*amqp.Channel),
 		closeChan:       make(chan *amqp.Error, 1),
-		notifyCloseChan: make(chan *amqp.Error, 1),
 		ctx:             ctx,
 		cancel:          cancel,
 	}
@@ -82,7 +80,14 @@ func (m *RabbitMQManager) Connect() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Mevcut bağlantıyı kontrol et
+	return m.connectLocked(max(1, m.config.MaxRetries), 0)
+}
+
+// Çağıran m.mu yazma kilidini tutar.
+func (m *RabbitMQManager) connectLocked(attempts int, dialTimeout time.Duration) error {
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
 	if m.conn != nil && !m.conn.IsClosed() {
 		log.Println("✅ RabbitMQ zaten bağlı")
 		return nil
@@ -91,17 +96,21 @@ func (m *RabbitMQManager) Connect() error {
 	var conn *amqp.Connection
 	var err error
 
-	// Bağlantı yeniden deneme döngüsü
-	for attempt := 1; attempt <= m.config.MaxRetries; attempt++ {
-		conn, err = amqp.Dial(m.config.URI)
+	cfg := amqp.Config{Locale: "en_US"}
+	if dialTimeout > 0 {
+		cfg.Dial = amqp.DefaultDial(dialTimeout)
+	}
+	for attempt := 1; attempt <= attempts; attempt++ {
+		conn, err = amqp.DialConfig(m.config.URI, cfg)
 		if err == nil {
+			log.Printf("✅ RabbitMQ bağlantısı kuruldu (deneme %d)", attempt)
 			break
 		}
 
 		log.Printf("⚠️ RabbitMQ bağlantı denemesi %d/%d başarısız: %v",
-			attempt, m.config.MaxRetries, err)
+			attempt, attempts, err)
 
-		if attempt < m.config.MaxRetries {
+		if attempt < attempts {
 			select {
 			case <-m.ctx.Done():
 				return fmt.Errorf("bağlantı iptal edildi")
@@ -117,14 +126,10 @@ func (m *RabbitMQManager) Connect() error {
 	m.conn = conn
 	m.isConnected = true
 
-	// Bağlantı kapanma olaylarını dinle
-	m.conn.NotifyClose(m.notifyCloseChan)
-	m.conn.NotifyClose(make(chan *amqp.Error, 1))
-
-	log.Printf("✅ RabbitMQ bağlantısı kuruldu (attempt %d)", m.config.MaxRetries)
-
 	// Publish channel oluştur
 	if err := m.setupPublishChannel(); err != nil {
+		_ = conn.Close()
+		m.isConnected = false
 		return err
 	}
 
@@ -134,14 +139,12 @@ func (m *RabbitMQManager) Connect() error {
 		// DLX kurulumu başarısız olsa da devam edebilir
 	}
 
-	m.mu.Unlock() // Mutex'i geçici olarak serbest bırak (DeclareQueue GetPublishChannel'da okuma kilidi istiyor)
-
-	// CSV import queue
-	if _, err := m.DeclareCSVImportQueue(); err != nil {
-		log.Printf("⚠️ CSV Import kuyruğu oluşturulamadı: %v", err)
+	// Kilit altındayken GetPublishChannel üzerinden tekrar kilit alma.
+	if _, err := declareCSVImportQueue(m.publishChannel); err != nil {
+		_ = conn.Close()
+		m.isConnected = false
+		return fmt.Errorf("CSV Import kuyruğu oluşturulamadı: %w", err)
 	}
-
-	m.mu.Lock() // Defer panic yapmaması için tekrar kilitle
 	return nil
 }
 
@@ -223,51 +226,30 @@ func (m *RabbitMQManager) setupDeadLetterExchange() error {
 
 // GetPublishChannel publish için channel döner
 func (m *RabbitMQManager) GetPublishChannel() (*amqp.Channel, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
-	if m.publishChannel == nil || m.publishChannel.IsClosed() {
-		// Channel yeniden oluşturulmalı
-		if err := m.reconnectPublishChannel(); err != nil {
+	if m.conn == nil || m.conn.IsClosed() {
+		// İstek yolunda açılış tekrarlarını ve uzun bağlantı beklemesini kullanma.
+		if err := m.connectLocked(1, 2*time.Second); err != nil {
+			return nil, err
+		}
+	} else if m.publishChannel == nil || m.publishChannel.IsClosed() {
+		if err := m.setupPublishChannel(); err != nil {
 			return nil, err
 		}
 	}
-
 	return m.publishChannel, nil
-}
-
-// reconnectPublishChannel publish channel yeniden bağlanır
-func (m *RabbitMQManager) reconnectPublishChannel() error {
-	if m.conn == nil || m.conn.IsClosed() {
-		if err := m.Connect(); err != nil {
-			return err
-		}
-		return m.setupPublishChannel()
-	}
-
-	ch, err := m.conn.Channel()
-	if err != nil {
-		return fmt.Errorf("channel yeniden oluşturulamadı: %w", err)
-	}
-
-	if err := ch.Confirm(false); err != nil {
-		log.Printf("⚠️ Publisher confirm etkinleştirilemedi: %v", err)
-	}
-
-	if err := ch.Qos(m.config.PrefetchCount, 0, false); err != nil {
-		log.Printf("⚠️ QoS ayarlanamadı: %v", err)
-	}
-
-	m.publishChannel = ch
-	log.Println("✅ Publish channel yeniden oluşturuldu")
-
-	return nil
 }
 
 // GetConsumeChannel consume için ayrı bir channel döner
 func (m *RabbitMQManager) GetConsumeChannel(consumerID string) (*amqp.Channel, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.conn == nil || m.conn.IsClosed() {
+		return nil, amqp.ErrClosed
+	}
 
 	// Mevcut channel'ı kontrol et
 	if ch, ok := m.consumeChannels[consumerID]; ok && !ch.IsClosed() {
@@ -592,13 +574,13 @@ func InitRabbitMQManager() {
 
 	if err := RabbitMQManagerInstance.Connect(); err != nil {
 		log.Printf("❌ RabbitMQ Manager başlatılamadı: %v", err)
-		// Bağlantı başarısız olsa da uygulama çalışmaya devam edebilir
-		// Yeniden deneme mekanizması arka planda çalışır
+		RabbitConn, RabbitChannel = nil, nil
+		return
 	}
 
 	// Eski global değişkenleri de ayarla (geriye dönük uyumluluk)
 	RabbitConn = RabbitMQManagerInstance.conn
-	RabbitChannel, _ = RabbitMQManagerInstance.GetPublishChannel()
+	RabbitChannel = RabbitMQManagerInstance.publishChannel
 }
 
 // PublishOptions publish seçenekleri
@@ -610,14 +592,13 @@ type PublishOptions struct {
 // PublishOption publish seçeneği
 type PublishOption func(*PublishOptions)
 
-// DeclareCSVImportQueue CSV import kuyruğunu declare eder
-func (m *RabbitMQManager) DeclareCSVImportQueue() (amqp.Queue, error) {
+func declareCSVImportQueue(ch *amqp.Channel) (amqp.Queue, error) {
 	args := amqp.Table{
 		"x-dead-letter-exchange":    "movder.dlx",
 		"x-dead-letter-routing-key": "csv_import.dead",
 	}
 
-	return m.DeclareQueue("csv_import_queue", true, false, args)
+	return ch.QueueDeclare("csv_import_queue", true, false, false, false, args)
 }
 
 

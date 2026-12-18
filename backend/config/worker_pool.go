@@ -45,26 +45,28 @@ func (p *WorkerPool) worker(id int) {
 
 	for task := range p.taskChan {
 		if task != nil && task.Handler != nil {
-			// Recover from panics to prevent worker crash
-			defer func() {
-				if r := recover(); r != nil {
-					log.Printf("⚠️  Worker %d recovered from panic: %v", id, r)
-				}
-			}()
-			task.Handler(task.Payload)
+			runTask(id, task)
 		}
 	}
+}
+
+func runTask(id int, task *Task) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("⚠️  Worker %d recovered from panic: %v", id, r)
+		}
+	}()
+	task.Handler(task.Payload)
 }
 
 // Submit adds a task to the pool's work queue
 // Returns false if the pool is closed or the buffer is full (non-blocking)
 func (p *WorkerPool) Submit(handler func(interface{}), payload interface{}) bool {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.closed {
-		p.mu.Unlock()
 		return false
 	}
-	p.mu.Unlock()
 
 	select {
 	case p.taskChan <- &Task{Payload: payload, Handler: handler}:
